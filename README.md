@@ -14,7 +14,7 @@ python3 run.py --case /input/case.json --out /app/output
 
 This default pass writes an early `result.json`, inventories actual inputs, extracts source text, builds a conservative extractive plan, assembles `deck.pptx`, attempts real rendering, and reports every failed check. For semantic review:
 
-1. Inspect `/app/work/presentation-organizer/source_text.json`, `case_snapshot.json`, the original materials, and `/app/output/layout_map.json`.
+1. For the reviewed workflow, first run `python3 run.py --case /input/case.json --out /app/output --phase prepare`, then inspect `/app/work/presentation-organizer/source_text.json`, `case_snapshot.json`, the original materials, and `/app/output/layout_map.json`.
 2. Copy `plan.template.json` to `semantic_plan.json` and edit it according to `schema/plan.schema.json`.
 3. Run:
 
@@ -23,7 +23,7 @@ python3 run.py --case /input/case.json --out /app/output --phase finalize \
   --plan /app/work/presentation-organizer/semantic_plan.json
 ```
 
-`--phase prepare` stops after producing the early result, source inventory, layout map, and plan template. `--work` can override the intermediate directory for local use. Every invocation is safe to repeat: slides are rebuilt from the original template/starting deck rather than appended to the previous output.
+`--phase prepare` stops after producing the early result, source inventory, layout map, and plan template; the reviewed `prepare → finalize` path therefore performs only one Office export. `--work` can override the intermediate directory for local use. Every invocation is safe to repeat: slides are rebuilt from the original template/starting deck rather than appended to the previous output, and stale page previews are removed before each export attempt.
 
 ## Input behavior
 
@@ -31,7 +31,7 @@ python3 run.py --case /input/case.json --out /app/output --phase finalize \
 - PDF text is indexed by physical page. PPTX text is indexed by slide. Markdown, text, CSV, and JSON are indexed by line. Source SHA-256 values are retained. Captioned PDF figures/tables form an asset registry with source, page, label, caption, bbox, and crop availability; unrelated largest images are not used.
 - `output_contract` accepts a plain mapping, a list of field definitions, or an object JSON schema. All original field names are mirrored at the `result.json` root. The Agent must use `contract_values` when a field requires a case-specific value or type that cannot be inferred safely.
 - Exact slide counts are hard constraints. Maximum counts are not exceeded. Appendix pages count toward the total unless the task explicitly excludes them. If no count is given, the main deck is derived from the time budget.
-- A supplied template or starting deck is opened with `python-pptx`; layout and placeholder mappings are recorded before and after assembly. Starting decks use preservative editing: original non-placeholder visuals remain, original notes are appended rather than replaced, and trailing removals are explicitly logged. Source figures require a registered asset whose label/caption supports the page claim.
+- A supplied template or starting deck is opened with `python-pptx`; layout and placeholder mappings are recorded before and after assembly. Starting decks use preservative editing: original non-placeholder visuals remain, original notes are appended rather than replaced, existing body-placeholder geometry is retained where feasible, new content is checked against protected original-object rectangles, and trailing removals are explicitly logged. Source figures require a registered asset whose label/caption supports the page claim and whose placement does not collide with protected content.
 
 ## Outputs
 
@@ -44,17 +44,17 @@ python3 run.py --case /input/case.json --out /app/output --phase finalize \
 | `evidence_map.json` | Flattened page-to-source map with exact quotes and lookup results |
 | `qa.json` | At least eight question/answer/source/support mappings when the material supports them |
 | `tradeoffs.md`, `tradeoffs.json` | Omitted/appendix decisions, reasons, and evidence locators |
-| `notes.md` | Separate transition, emphasis, pause, and delivery guidance |
+| `notes.md` | Readable per-page scientific speech with transitions, facts/comparisons, evidence scope, and audience-specific interpretation |
 | `layout_map.json`, `render_report.json` | Template inheritance, real export/page checks, and final-PDF title/claim/bullet readback |
-| `preservation_report.json` | Starting-deck shape actions, original visual preservation, appended notes, and explicit removals |
+| `preservation_report.json` | Starting-deck shape actions, original visual preservation, appended notes, explicit removals, and new-content collision checks |
 | `probe.json`, `source_inventory.json` | Actual runtime libraries, commands, fonts, source hashes, and captioned visual assets |
 | `result.json` | Dynamic contract fields, `case_id`, separated states, artifacts, evidence, uncertainty, verification, and changes |
 
 ## Method and validation
 
-Audience routes in `templates/audience_routes.json` alter narrative emphasis: group meetings foreground methods/risks, defenses foreground contribution/boundaries, and reviews foreground evidence/controls. Timing weights are normalized to the available main-talk seconds; appendix pages do not consume talk time.
+Audience routes in `templates/audience_routes.json` alter narrative emphasis: group meetings foreground methods/risks, defenses foreground contribution/boundaries, and reviews foreground evidence/controls. The fallback prioritizes explicit primary results and absolute changes, keeps a matching control or relative result adjacent, and restricts supporting bullets to related evidence rather than unrelated future work. Results and conclusions expose a concise `evidence_scope`; QA pairs categories with compatible source pages and gives a direct answer before support and boundary. Timing weights are normalized to the available main-talk seconds; appendix pages do not consume talk time.
 
-Evidence verification resolves each source alias and checks a contiguous quote after Unicode and whitespace normalization. It rejects wrong-page citations, ambiguous citations, unsupported scientific numbers, weak evidence phrased as proof, missing strength rationales, generic/repeated notes or QA, unregistered visual associations, invalid backup-slide references, page-limit violations, and time mismatch. Final-PDF text readback checks native titles, claims, and bullets; preservation checks compare original picture hashes and chart/table identity. These checks reduce failure modes but do not replace scientific peer review or visual inspection.
+Evidence verification resolves each source alias and checks a contiguous quote after Unicode and whitespace normalization. It rejects wrong-page citations, ambiguous citations, unsupported scientific numbers, weak evidence phrased as proof, missing strength rationales or result/conclusion scope, notes that contain only page wording, generic/repeated notes or QA, unregistered visual associations, overlapping support/backup references, page-limit violations, time mismatch, and collisions with protected starting-deck objects. Final-PDF text readback checks native titles, claims, and bullets; preservation checks compare original picture hashes and chart/table identity. These checks reduce failure modes but do not replace scientific peer review or visual inspection.
 
 `parse.status` describes input extraction (`ok/partial/failed`). `case_status` describes task completion (`complete/incomplete/blocked/failed`). Missing required inputs produce `blocked`; failed evidence or rendering after usable input produces `incomplete`; unexpected execution failure produces `failed`. A valid partial result is preferred to an optimistic `complete`.
 

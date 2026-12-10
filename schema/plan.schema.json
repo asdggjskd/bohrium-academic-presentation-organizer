@@ -68,6 +68,7 @@
         "on_slide": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "Concise supporting text; avoid duplicating the claim."},
         "evidence_strength": {"enum": ["strong", "moderate", "weak", "speculative"]},
         "strength_basis": {"type": "string", "minLength": 1, "description": "Case-specific design, directness, replication, uncertainty, or limitation basis; a significance word alone is insufficient."},
+        "evidence_scope": {"type": "string", "description": "Short population, dataset, workload, and condition boundary; required for result and conclusion slides."},
         "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evidence"}},
         "selection_reason": {"type": "string", "minLength": 1, "description": "Why this claim, for this audience, at this position."},
         "visual": {
