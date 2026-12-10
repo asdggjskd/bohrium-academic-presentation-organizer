@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .evidence import verify_collection, verify_slide
+from .evidence import NUMBER, OVERCLAIM, verify_collection, verify_slide
 from .util import as_list, canonical_text, comparable_text, is_nonempty
 
 
@@ -32,6 +32,21 @@ def validate_plan(context: dict[str, Any], plan: dict[str, Any], index: dict[str
             evidence_errors.append(f"{slide.get('id', '?')}: empty claim")
         evidence, errors = verify_slide(slide, index)
         evidence_errors.extend(errors)
+        if not is_nonempty(slide.get("strength_basis")):
+            evidence_errors.append(f"{slide.get('id', '?')}: missing evidence-strength basis")
+        visual = slide.get("visual") or {}
+        if visual.get("type") in {"source_crop", "source_page"}:
+            assets = [asset for asset in index.get("assets", []) if str(asset.get("asset_id")) == str(visual.get("asset_id"))]
+            if len(assets) != 1:
+                evidence_errors.append(f"{slide.get('id', '?')}: visual does not resolve to one registered asset")
+            else:
+                asset = assets[0]
+                if str(asset.get("source")) != str(visual.get("source")) or str(asset.get("page")) != str(visual.get("page")):
+                    evidence_errors.append(f"{slide.get('id', '?')}: visual asset source/page mismatch")
+                if visual.get("type") == "source_crop" and (asset.get("crop_available") is not True or not asset.get("bbox")):
+                    evidence_errors.append(f"{slide.get('id', '?')}: source crop has no verified bbox")
+            if not is_nonempty(visual.get("relevance")):
+                evidence_errors.append(f"{slide.get('id', '?')}: visual relevance is not documented")
         for item in evidence:
             flattened.append({"slide_id": slide.get("id"), "claim": slide.get("claim"),
                               "evidence_strength": slide.get("evidence_strength"), **item})
@@ -44,7 +59,20 @@ def validate_plan(context: dict[str, Any], plan: dict[str, Any], index: dict[str
                     if len(comparable_text(text)) > 15 and comparable_text(text) in comparable_text(note_text)]
         if repeated:
             evidence_errors.append(f"{slide.get('id', '?')}: notes repeat page wording")
-    _check(checks, "every slide has one claim, valid evidence strength, verbatim evidence, supported numbers, and distinct notes",
+    for field in ("transition", "emphasis", "delivery"):
+        values = [canonical_text(slide.get("notes", {}).get(field)) for slide in slides]
+        duplicates = sorted({value for value in values if len(value) > 20 and values.count(value) > 1})
+        if duplicates:
+            evidence_errors.append(f"notes.{field}: repeated boilerplate across slides")
+    starting_ids = {document.get("source_id") for document in index.get("documents", [])
+                    if document.get("source_role") == "starting_deck"}
+    has_independent = any(document.get("status") == "ok" and document.get("source_role") != "starting_deck"
+                          for document in index.get("documents", []))
+    if starting_ids and has_independent:
+        for slide in slides:
+            if any(item.get("source_id") in starting_ids for item in slide.get("evidence", [])):
+                evidence_errors.append(f"{slide.get('id', '?')}: starting deck used as scientific evidence despite independent source material")
+    _check(checks, "every slide has one claim, calibrated strength, verbatim evidence, supported numbers, registered visuals, and distinct notes",
            not evidence_errors, evidence_errors or "all slide checks passed")
     evidence_errors.extend(verify_collection(plan.get("qa", []), index))
     evidence_errors.extend(verify_collection(plan.get("tradeoffs", []), index))
@@ -93,8 +121,18 @@ def validate_plan(context: dict[str, Any], plan: dict[str, Any], index: dict[str
     for item in qa:
         if not is_nonempty(item.get("question")) or not is_nonempty(item.get("category")):
             qa_errors.append(f"{item.get('id', '?')}: empty question or category")
-        if not is_nonempty(item.get("answer_points")):
+        if "what should be checked about" in canonical_text(item.get("question")).lower():
+            qa_errors.append(f"{item.get('id', '?')}: generic template question is not actionable")
+        answers = [str(value) for value in as_list(item.get("answer_points"))]
+        if not answers:
             qa_errors.append(f"{item.get('id', '?')}: empty answer_points")
+        quotes = " ".join(str(evidence.get("quote", "")) for evidence in item.get("evidence", []) if evidence.get("match") == "pass")
+        quoted_numbers = NUMBER.findall(quotes)
+        missing_numbers = [token for token in NUMBER.findall(" ".join(answers)) if token not in quoted_numbers]
+        if missing_numbers:
+            qa_errors.append(f"{item.get('id', '?')}: answer numbers absent from evidence: {sorted(set(missing_numbers))}")
+        if OVERCLAIM.search(" ".join(answers)) and not OVERCLAIM.search(quotes):
+            qa_errors.append(f"{item.get('id', '?')}: answer upgrades evidence to a conclusive claim")
         if not item.get("support_slide_ids") or not set(item["support_slide_ids"]).issubset(id_set):
             qa_errors.append(f"{item.get('id', '?')}: invalid support_slide_ids")
         if not set(as_list(item.get("backup_slide_ids"))).issubset(appendix_ids):
@@ -119,16 +157,35 @@ def validate_plan(context: dict[str, Any], plan: dict[str, Any], index: dict[str
     if context.get("starting_deck"):
         _check(checks, "actual starting deck used", deck_info.get("starting_deck_used") is True and deck_info.get("base_deck") == context.get("starting_deck"),
                deck_info.get("base_deck"))
+        preservation = deck_info.get("preservation", {})
+        reopen = preservation.get("reopen", {})
+        _check(checks, "starting-deck original visuals and notes preserved",
+               reopen.get("all_original_visuals_preserved") is True and
+               all(entry.get("notes", {}).get("original_prefix_retained_after_reopen", True) for entry in preservation.get("retained_slides", [])),
+               {"visuals": reopen, "removed_slides": preservation.get("removed_slides", [])})
+        removed = preservation.get("removed_slides", [])
+        _check(checks, "all starting-deck removals are explicit",
+               all(is_nonempty(item.get("reason")) and "text_summary" in item and isinstance(item.get("shape_count"), int) for item in removed),
+               {"count": len(removed), "records": removed})
     overflow = [item for item in deck_info.get("fit_checks", []) if item.get("estimated_overflow")]
     _check(checks, "estimated text fit without auto-fit", not overflow, overflow or "no estimated overflow")
     _check(checks, "requested source visuals rendered", not deck_info.get("visual_warnings"), deck_info.get("visual_warnings"))
     _check(checks, "final PPTX rendered to real PDF and nonblank per-page PNG", export_info.get("success") is True,
            {"renderer": export_info.get("renderer"), "rasterizer": export_info.get("rasterizer"),
             "detail": export_info.get("detail"), "page_checks": export_info.get("page_checks")})
+    text_checks = export_info.get("text_checks", [])
+    _check(checks, "final PDF retains every native title, claim, and bullet",
+           bool(text_checks) and all(item.get("result") == "pass" for item in text_checks), text_checks)
     _check(checks, "font selection recorded", is_nonempty(deck_info.get("font", {}).get("family")), deck_info.get("font"))
     if deck_info.get("font", {}).get("substituted"):
         _check(checks, "font substitution", True, deck_info["font"], critical=False)
     return checks, flattened
+
+
+def _expected_types(field: dict[str, Any]) -> set[str]:
+    raw = field.get("type", "any")
+    values = raw if isinstance(raw, list) else str(raw).split("|")
+    return {str(value).strip().lower() for value in values}
 
 
 def mirror_contract_value(field: dict[str, Any], standard: dict[str, Any], plan: dict[str, Any]) -> Any:
@@ -145,16 +202,22 @@ def mirror_contract_value(field: dict[str, Any], standard: dict[str, Any], plan:
         "uncertainty": "uncertainty", "missing_information": "missing_information", "audience": "audience",
     }
     key = name.lower().replace("-", "_")
+    expected = _expected_types(field)
+    if key in {"notes", "speaker_notes", "notes_file"} and expected & {"string", "str", "path", "file"}:
+        return "notes.md"
+    if key in {"pages", "pages_file"} and expected & {"string", "str", "path", "file"}:
+        return "pages.json"
     if key in aliases and aliases[key] in standard:
         value = standard[aliases[key]]
-        expected = str(field.get("type", "any")).lower()
-        if expected in {"string", "str", "path", "file"} and not isinstance(value, str):
+        if key == "artifacts" and expected & {"array", "list"} and isinstance(value, dict):
+            return value.get("exports", [])
+        if expected & {"string", "str", "path", "file"} and not isinstance(value, str):
             file_names = {"evidence_map": "evidence_map.json", "outline": "outline.json", "qa": "qa.json",
                           "tradeoffs": "tradeoffs.md", "time_budget": "timing.json", "sources": "source_inventory.json",
                           "audience": "audience.json", "verification": "result.json", "change_log": "change_log.json",
                           "uncertainty": "uncertainty.json", "missing_information": "missing_information.json"}
             return file_names.get(aliases[key], canonical_text(value))
-        if expected in {"array", "list"} and not isinstance(value, list):
+        if expected & {"array", "list"} and not isinstance(value, list):
             return [value]
         return value
     if name in supplied:
@@ -173,32 +236,36 @@ def contract_checks(result: dict[str, Any], fields: list[dict[str, Any]], out: P
         present = name in result
         value = result.get(name)
         missing = isinstance(value, dict) and "missing_information" in value
-        expected = str(field.get("type", "any")).lower()
+        expected_types = _expected_types(field)
+        expected = "|".join(sorted(expected_types))
         required = field.get("required", True)
         allowed_empty = name.lower().replace("-", "_") in {"uncertainty", "missing_information"}
         type_ok = True
         file_ok = True
         file_detail = "not a file field"
         if present and value is not None and not missing:
-            type_ok = ((expected in {"string", "str", "path", "file"} and isinstance(value, str)) or
-                       (expected in {"array", "list"} and isinstance(value, list)) or
-                       (expected == "object" and isinstance(value, dict)) or
-                       (expected == "number" and isinstance(value, (int, float)) and not isinstance(value, bool)) or
-                       (expected == "integer" and isinstance(value, int) and not isinstance(value, bool)) or
-                       (expected == "boolean" and isinstance(value, bool)) or
-                       expected in {"any", "", "none"})
-            if out is not None and isinstance(value, str) and (expected in {"path", "file"} or Path(value).suffix.lower() in artifact_suffixes):
+            type_ok = ((expected_types & {"string", "str", "path", "file"} and isinstance(value, str)) or
+                       (expected_types & {"array", "list"} and isinstance(value, list)) or
+                       ("object" in expected_types and isinstance(value, dict)) or
+                       ("number" in expected_types and isinstance(value, (int, float)) and not isinstance(value, bool)) or
+                       ("integer" in expected_types and isinstance(value, int) and not isinstance(value, bool)) or
+                       ("boolean" in expected_types and isinstance(value, bool)) or
+                       bool(expected_types & {"any", "", "none"}))
+            if out is not None and isinstance(value, str) and (expected_types & {"path", "file"} or Path(value).suffix.lower() in artifact_suffixes):
                 candidate = (out / value).resolve()
                 file_ok = candidate.is_relative_to(out.resolve()) and candidate.is_file()
                 file_detail = {"path": value, "exists": file_ok}
             if out is not None and isinstance(value, list) and "preview" in name.lower():
                 file_ok = bool(value) and all(isinstance(item, str) and (out / item).is_file() for item in value)
                 file_detail = {"preview_count": len(value), "all_exist": file_ok}
-        if not present or value is None or missing:
+        if not present or missing:
             ok = not required
+        elif value is None:
+            ok = not required or "null" in expected_types
+            type_ok = "null" in expected_types
         else:
             nonempty_ok = is_nonempty(value) or not required or (allowed_empty and isinstance(value, list))
-            ok = type_ok and nonempty_ok and file_ok
+            ok = bool(type_ok and nonempty_ok and file_ok)
         _check(checks, f"output_contract.{name}", ok,
                {"present": present, "type": type(value).__name__, "expected": expected, "required": required,
                 "missing_information": missing, "file_check": file_detail})

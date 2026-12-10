@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .util import sha256_file
+from .util import canonical_text, sha256_file
 
 
 def _run(command: list[str], timeout: int = 240) -> dict[str, Any]:
@@ -89,7 +89,36 @@ def _render_pages(pdf: Path, out: Path, expected_pages: int) -> tuple[list[dict[
     return checks, renderer
 
 
-def export_deck(deck: Path, out: Path, work: Path, expected_pages: int) -> dict[str, Any]:
+def _text_key(value: Any) -> str:
+    text = canonical_text(value).lower().replace("−", "-")
+    text = re.sub(r"(?<=[a-z])[-‐]\s+(?=[a-z])", "", text)
+    # Preserve numeric signs and decimal/exponent points: 9.5 and 95 are not interchangeable.
+    return re.sub(r"[^\w%+.\\-]+", "", text)
+
+
+def _pdf_text_checks(pdf: Path, slides: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    if slides is None:
+        return []
+    import fitz
+
+    checks = []
+    with fitz.open(pdf) as document:
+        for number, slide in enumerate(slides, 1):
+            page_text = document[number - 1].get_text("text", sort=True) if number <= len(document) else ""
+            page_key = _text_key(page_text)
+            expected = [("title", slide.get("title")), ("claim", slide.get("claim"))]
+            claim_key = _text_key(slide.get("claim"))
+            expected.extend(("bullet", item) for item in slide.get("on_slide", [])
+                            if _text_key(item) and _text_key(item) != claim_key)
+            missing = [kind for kind, text in expected if _text_key(text) and _text_key(text) not in page_key]
+            checks.append({"page": number, "slide_id": slide.get("id"), "result": "pass" if not missing else "fail",
+                           "missing_text": missing, "expected_items": len(expected),
+                           "detail": "All native title, claim, and bullet text was read back from the final PDF."
+                           if not missing else "Expected native text is absent from the final PDF; clipping or font loss must be resolved."})
+    return checks
+
+
+def export_deck(deck: Path, out: Path, work: Path, expected_pages: int, slides: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     pdf = out / "deck.pdf"
     if pdf.exists():
         pdf.unlink()
@@ -118,12 +147,14 @@ def export_deck(deck: Path, out: Path, work: Path, expected_pages: int) -> dict[
             return {"success": False, "renderer": renderer, "attempts": attempts, "pdf": str(pdf),
                     "previews": [], "page_checks": [], "detail": f"PDF has {info['page_count']} pages; expected {expected_pages}."}
         page_checks, rasterizer = _render_pages(pdf, out, expected_pages)
+        text_checks = _pdf_text_checks(pdf, slides)
         previews = [f"page-{number:02d}.png" for number in range(1, expected_pages + 1)]
-        success = all(check.get("result") == "pass" for check in page_checks)
+        success = (all(check.get("result") == "pass" for check in page_checks) and
+                   all(check.get("result") == "pass" for check in text_checks))
         return {"success": success, "renderer": renderer, "rasterizer": rasterizer, "attempts": attempts,
                 "pdf": str(pdf), "pdf_sha256": sha256_file(pdf), "pdf_page_count": info["page_count"],
-                "pdf_fonts": info["fonts"], "previews": previews, "page_checks": page_checks,
-                "detail": "PDF and PNG files were rendered from the final PPTX."}
+                "pdf_fonts": info["fonts"], "previews": previews, "page_checks": page_checks, "text_checks": text_checks,
+                "detail": "PDF and nonblank PNG files were rendered from the final PPTX; native title/claim/bullet text was read back."}
     except Exception as exc:
         return {"success": False, "renderer": renderer, "attempts": attempts, "pdf": str(pdf), "previews": [],
                 "page_checks": [], "detail": str(exc)}

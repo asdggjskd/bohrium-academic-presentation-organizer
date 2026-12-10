@@ -45,7 +45,8 @@ def _field(name: str, definition: Any = None) -> dict[str, Any]:
         else:
             description = definition
     elif isinstance(definition, dict):
-        expected = str(definition.get("type", definition.get("value_type", "any")))
+        raw_type = definition.get("type", definition.get("value_type", "any"))
+        expected = "|".join(str(item).lower() for item in raw_type) if isinstance(raw_type, list) else str(raw_type)
         required = bool(definition.get("required", True))
         description = str(definition.get("description", definition.get("desc", "")))
         hint = definition.get("filename", definition.get("path", definition.get("default")))
@@ -140,22 +141,45 @@ def _detect_audience(raw: Any, task_text: str) -> tuple[Any, str]:
     if not is_nonempty(audience):
         lines = [line.strip(" -#") for line in task_text.splitlines() if re.search(r"audience|听众|组会|答辩|评审", line, re.I)]
         audience = "; ".join(lines[:3])
-    text = canonical_text(audience).lower() + " " + task_text.lower()
+    # Once the case supplies an audience, generic task prose must not override it.
+    text = canonical_text(audience).lower()
+    if isinstance(audience, dict):
+        explicit = canonical_text(audience.get("type", audience.get("kind", audience.get("role")))).lower()
+        if re.search(r"group meeting|lab meeting|组会|课题组成员|合作者", explicit):
+            return audience, "group_meeting"
+        if re.search(r"defen[cs]e|答辩|学位", explicit):
+            return audience, "defense"
+        if re.search(r"\breview\b|reviewers?|review panel|evaluators?|评审|审稿|基金", explicit):
+            return audience, "review"
+        if explicit in {"general", "general audience", "普通听众", "通用"}:
+            return audience, "general"
     if re.search(r"group meeting|lab meeting|组会|课题组成员|合作者", text):
         kind = "group_meeting"
     elif re.search(r"defen[cs]e|答辩|学位", text):
         kind = "defense"
-    elif re.search(r"\breview\b|reviewer|review panel|评审|审稿|基金", text):
+    elif re.search(r"\breview\b|reviewers?|review panel|evaluators?|评审|审稿|基金", text):
         kind = "review"
     else:
         kind = "general"
     return audience, kind
 
 
+def _constraint_rank(item: tuple[tuple[str, ...], Any], preferred: tuple[str, ...]) -> tuple[int, int, int, str]:
+    path, _ = item
+    leaf = _key(path[-1]) if path else ""
+    keys = {_key(part) for part in path}
+    source_penalty = 1 if keys & {"source", "sources", "source_material", "paper", "document", "metadata"} else 0
+    preference = preferred.index(leaf) if leaf in preferred else len(preferred)
+    return source_penalty, preference, len(path), ".".join(path)
+
+
 def _parse_constraints(case: dict[str, Any], task_text: str) -> dict[str, Any]:
-    audience_values = _search_values(case, AUDIENCE_KEYS)
+    audience_values = sorted(_search_values(case, AUDIENCE_KEYS),
+                             key=lambda item: _constraint_rank(item, ("audience", "target_audience", "listeners")))
     audience, audience_kind = _detect_audience(audience_values[0][1] if audience_values else None, task_text)
-    duration_values = _search_values(case, DURATION_KEYS)
+    duration_values = sorted(_search_values(case, DURATION_KEYS),
+                             key=lambda item: _constraint_rank(item, ("duration_minutes", "talk_minutes", "presentation_minutes",
+                                                                      "time_minutes", "duration_hours", "duration", "time_limit", "minutes")))
     minutes = next((n for path, value in duration_values if (n := _duration_minutes(value, path)) is not None and 0 < n <= 600), None)
     if minutes is None:
         matches = list(re.finditer(r"[-+]?\d+(?:\.\d+)?\s*(?:hours?|hrs?|小时|minutes?|mins?|分钟)(?![A-Za-z])", task_text, re.I))
@@ -164,7 +188,9 @@ def _parse_constraints(case: dict[str, Any], task_text: str) -> dict[str, Any]:
             candidate = _duration_minutes((preferred or matches)[0].group())
             if candidate is not None and 0 < candidate <= 600:
                 minutes = candidate
-    slide_values = _search_values(case, SLIDE_KEYS)
+    slide_values = sorted(_search_values(case, SLIDE_KEYS),
+                          key=lambda item: _constraint_rank(item, ("slide_count", "slides_count", "n_slides", "num_slides",
+                                                                  "max_slides", "slide_limit", "slides", "page_count")))
     slide_count = None
     slide_path: tuple[str, ...] = ()
     for path, value in slide_values:
@@ -207,7 +233,8 @@ def _parse_constraints(case: dict[str, Any], task_text: str) -> dict[str, Any]:
     language = str(language_values[0][1]) if language_values else "en"
     font_values = _search_values(case, {"font", "font_family", "required_font"})
     requested_font = str(font_values[0][1]) if font_values else None
-    goal_values = _search_values(case, {"report_goal", "presentation_goal", "objective", "goal", "purpose"})
+    goal_values = sorted(_search_values(case, {"report_goal", "presentation_goal", "objective", "goal", "purpose"}),
+                         key=lambda item: _constraint_rank(item, ("report_goal", "presentation_goal", "objective", "goal", "purpose")))
     goal = goal_values[0][1] if goal_values else "Organize the supplied research into an audience-specific, evidence-bounded presentation."
     return {
         "audience_raw": audience,
@@ -255,12 +282,24 @@ def _discover(case: dict[str, Any], case_path: Path) -> tuple[list[Path], Path |
                 if re.search(r"template|master|starting|start_deck|input_deck|deck_to_edit|source_deck|sources?|source_material|source_pdf|paper|模板|母版|起始", key_name, re.I):
                     unresolved.append({"field": ".".join(path), "reason": f"Declared input file does not exist or is unreadable: {value}"})
     files = {path for _, path in explicit}
+    declared_paths = {path for _, path in explicit}
+    declared_science = {path for keys, path in explicit
+                        if not re.search(r"template|master|starting|start_deck|input_deck|deck_to_edit|source_deck|模板|母版|起始",
+                                         " ".join(keys), re.I) and not any(_key(part) in CONTRACT_KEYS for part in keys)}
     for root in roots:
         if root.is_dir():
             for item in root.rglob("*"):
                 try:
-                    if item.is_file() and item.suffix.lower() in SOURCE_SUFFIXES and item.name not in {case_path.name, "case.json", "task.md"}:
-                        files.add(item.resolve())
+                    if not item.is_file() or item.suffix.lower() not in SOURCE_SUFFIXES or item.name in {case_path.name, "case.json", "task.md"}:
+                        continue
+                    resolved = item.resolve()
+                    # Explicit scientific declarations define the evidence scope. Do not
+                    # silently promote README/instructions or unrelated text to research evidence.
+                    if declared_science and resolved not in declared_paths:
+                        continue
+                    if item.name.lower().startswith("readme") and resolved not in declared_science:
+                        continue
+                    files.add(resolved)
                 except OSError:
                     continue
     template = next((path for keys, path in explicit if re.search(r"template|master|模板|母版", " ".join(keys), re.I) and path.suffix.lower() == ".pptx"), None)

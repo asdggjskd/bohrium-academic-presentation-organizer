@@ -28,10 +28,10 @@ python3 run.py --case /input/case.json --out /app/output --phase finalize \
 ## Input behavior
 
 - `case.json` may use common aliases for audience, duration, slide count, source files, template, and starting deck. `task.md` is read when present.
-- PDF text is indexed by physical page. PPTX text is indexed by slide. Markdown, text, CSV, and JSON are indexed by line. Source SHA-256 values are retained.
+- PDF text is indexed by physical page. PPTX text is indexed by slide. Markdown, text, CSV, and JSON are indexed by line. Source SHA-256 values are retained. Captioned PDF figures/tables form an asset registry with source, page, label, caption, bbox, and crop availability; unrelated largest images are not used.
 - `output_contract` accepts a plain mapping, a list of field definitions, or an object JSON schema. All original field names are mirrored at the `result.json` root. The Agent must use `contract_values` when a field requires a case-specific value or type that cannot be inferred safely.
 - Exact slide counts are hard constraints. Maximum counts are not exceeded. Appendix pages count toward the total unless the task explicitly excludes them. If no count is given, the main deck is derived from the time budget.
-- A supplied template or starting deck is opened with `python-pptx`; layout and placeholder mappings are recorded before and after assembly. Source figures use original PDF pages or explicit crops only.
+- A supplied template or starting deck is opened with `python-pptx`; layout and placeholder mappings are recorded before and after assembly. Starting decks use preservative editing: original non-placeholder visuals remain, original notes are appended rather than replaced, and trailing removals are explicitly logged. Source figures require a registered asset whose label/caption supports the page claim.
 
 ## Outputs
 
@@ -45,15 +45,16 @@ python3 run.py --case /input/case.json --out /app/output --phase finalize \
 | `qa.json` | At least eight question/answer/source/support mappings when the material supports them |
 | `tradeoffs.md`, `tradeoffs.json` | Omitted/appendix decisions, reasons, and evidence locators |
 | `notes.md` | Separate transition, emphasis, pause, and delivery guidance |
-| `layout_map.json`, `render_report.json` | Template inheritance and real export/page checks |
-| `probe.json`, `source_inventory.json` | Actual runtime libraries, commands, fonts, and source hashes |
+| `layout_map.json`, `render_report.json` | Template inheritance, real export/page checks, and final-PDF title/claim/bullet readback |
+| `preservation_report.json` | Starting-deck shape actions, original visual preservation, appended notes, and explicit removals |
+| `probe.json`, `source_inventory.json` | Actual runtime libraries, commands, fonts, source hashes, and captioned visual assets |
 | `result.json` | Dynamic contract fields, `case_id`, separated states, artifacts, evidence, uncertainty, verification, and changes |
 
 ## Method and validation
 
 Audience routes in `templates/audience_routes.json` alter narrative emphasis: group meetings foreground methods/risks, defenses foreground contribution/boundaries, and reviews foreground evidence/controls. Timing weights are normalized to the available main-talk seconds; appendix pages do not consume talk time.
 
-Evidence verification resolves each source alias and checks a contiguous quote after Unicode and whitespace normalization. It rejects wrong-page citations, ambiguous citations, unsupported scientific numbers, weak evidence phrased as proof, missing notes, duplicate QA questions, invalid backup-slide references, page-limit violations, and time mismatch. These are mechanical integrity checks, not a claim that they replace scientific peer review.
+Evidence verification resolves each source alias and checks a contiguous quote after Unicode and whitespace normalization. It rejects wrong-page citations, ambiguous citations, unsupported scientific numbers, weak evidence phrased as proof, missing strength rationales, generic/repeated notes or QA, unregistered visual associations, invalid backup-slide references, page-limit violations, and time mismatch. Final-PDF text readback checks native titles, claims, and bullets; preservation checks compare original picture hashes and chart/table identity. These checks reduce failure modes but do not replace scientific peer review or visual inspection.
 
 `parse.status` describes input extraction (`ok/partial/failed`). `case_status` describes task completion (`complete/incomplete/blocked/failed`). Missing required inputs produce `blocked`; failed evidence or rendering after usable input produces `incomplete`; unexpected execution failure produces `failed`. A valid partial result is preferred to an optimistic `complete`.
 
@@ -67,7 +68,7 @@ Evidence verification resolves each source alias and checks a contiguous quote a
 
 ## Boundaries and maintenance
 
-Scanned PDFs without a text layer require OCR before claims can be verified. Complex table semantics, image-only figures, and visual crop selection require Agent review. If no real Office renderer is available, the PPTX is retained but the case is not marked complete. Custom narrative routes and timing weights belong in `templates/audience_routes.json`; interface changes belong in the schemas and `lib/caseio.py`, with both normal and missing-field tests repeated.
+Scanned PDFs without a text layer require OCR before claims can be verified. Vector-only or uncaptioned figures may remain without a reliable crop; the planner leaves the visual absent rather than guessing. Complex table semantics and visual relevance require Agent review. Preservation verifies picture hashes and chart/table identity, not every chart cell or nested OLE relationship. PDF text readback does not replace page-image inspection. If no real Office renderer is available, the PPTX is retained but the case is not marked complete. Custom narrative routes and timing weights belong in `templates/audience_routes.json`; interface changes belong in the schemas and `lib/caseio.py`, with both normal and missing-field tests repeated.
 
 ## Self-check
 

@@ -2,24 +2,83 @@
   "routes": {
     "group_meeting": {
       "extra_roles": ["method", "next_steps", "result", "method"],
-      "priority": "Method validity, progress, risks, and decisions needed from collaborators",
-      "background": "Only shared-context gaps needed to understand the method"
+      "priority": "Method validity, reproducible progress, risks, and decisions needed from collaborators",
+      "background": "Only shared-context gaps needed to understand the method and the decision under discussion",
+      "timing_weights": {
+        "title": 0.45,
+        "problem": 0.9,
+        "background": 0.65,
+        "method": 1.7,
+        "innovation": 1.1,
+        "result": 1.2,
+        "evidence": 1.05,
+        "limitation": 1.05,
+        "next_steps": 1.4,
+        "conclusion": 0.65
+      }
     },
     "defense": {
       "extra_roles": ["innovation", "method", "result", "limitation"],
       "priority": "Contribution, methodological control, limitations, and ownership of conclusions",
-      "background": "Enough to define the research gap and the claimed contribution"
+      "background": "Enough to define the research gap, the claimed contribution, and the candidate's methodological choices",
+      "timing_weights": {
+        "title": 0.5,
+        "problem": 1.0,
+        "background": 0.75,
+        "method": 1.55,
+        "innovation": 1.6,
+        "result": 1.45,
+        "evidence": 1.15,
+        "limitation": 1.2,
+        "next_steps": 0.75,
+        "conclusion": 0.8
+      }
     },
     "review": {
       "extra_roles": ["result", "evidence", "method", "limitation"],
-      "priority": "Effect evidence, controls, robustness, and claim boundaries",
-      "background": "Only context required to evaluate the evidence"
+      "priority": "Effect evidence, numerical consistency, controls, robustness, reproducibility, and claim boundaries",
+      "background": "Only context required to evaluate the evidence, its comparisons, and the limits of inference",
+      "timing_weights": {
+        "title": 0.4,
+        "problem": 0.8,
+        "background": 0.6,
+        "method": 1.35,
+        "innovation": 0.9,
+        "result": 1.7,
+        "evidence": 1.4,
+        "limitation": 1.3,
+        "next_steps": 0.65,
+        "conclusion": 0.65
+      }
     },
     "general": {
       "extra_roles": ["background", "method", "result", "evidence"],
       "priority": "Problem motivation, essential method, core evidence, and limitations",
-      "background": "Define prerequisites and avoid specialist detail that does not serve a claim"
+      "background": "Define prerequisites and avoid specialist detail that does not serve a claim",
+      "timing_weights": {
+        "title": 0.5,
+        "problem": 1.1,
+        "background": 1.0,
+        "method": 1.15,
+        "innovation": 1.0,
+        "result": 1.2,
+        "evidence": 1.0,
+        "limitation": 0.9,
+        "next_steps": 0.7,
+        "conclusion": 0.8
+      }
     }
   },
-  "timing_weights": {"title": 0.5, "method": 1.5, "innovation": 1.3, "result": 0.7, "limitation": 0.8, "conclusion": 0.7, "next_steps": 0.8}
+  "timing_weights": {
+    "title": 0.5,
+    "problem": 1.0,
+    "background": 0.8,
+    "method": 1.3,
+    "innovation": 1.1,
+    "result": 1.2,
+    "evidence": 1.0,
+    "limitation": 1.0,
+    "next_steps": 0.8,
+    "conclusion": 0.8
+  }
 }

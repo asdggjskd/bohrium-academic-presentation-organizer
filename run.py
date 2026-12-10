@@ -18,7 +18,7 @@ from lib.planner import make_rule_plan, normalize_plan
 from lib.probe import probe_runtime
 from lib.sources import build_source_index, source_inventory
 from lib.util import atomic_write_json, atomic_write_text, is_nonempty, read_json, sha256_file, utc_now
-from lib.verify import contract_checks, mirror_contract_value, validate_plan
+from lib.verify import _expected_types, contract_checks, mirror_contract_value, validate_plan
 
 
 def _early_result(context: dict[str, Any], reason: str, failed: bool = False) -> dict[str, Any]:
@@ -35,7 +35,17 @@ def _early_result(context: dict[str, Any], reason: str, failed: bool = False) ->
         result[field["name"]] = mirror_contract_value(field, standard, {})
     for key in ("case_id", "parse", "case_status", "artifact", "evidence", "verification", "change_log", "missing_information", "uncertainty"):
         result[key] = standard[key]
-    result["missing_information"] = missing
+    result["missing_information_items"] = missing
+    for field in context.get("contract_fields", []):
+        if field["name"].lower().replace("-", "_") == "missing_information":
+            result[field["name"]] = ("missing_information.json" if bool(_expected_types(field) & {"string", "str", "path", "file"}) else missing)
+    return result
+
+
+def _write_early_result(context: dict[str, Any], out: Path, reason: str, failed: bool = False) -> dict[str, Any]:
+    result = _early_result(context, reason, failed)
+    atomic_write_json(out / "missing_information.json", result.get("missing_information_items", result.get("missing_information", [])))
+    atomic_write_json(out / "result.json", result)
     return result
 
 
@@ -88,7 +98,8 @@ def _final_result(context: dict[str, Any], plan: dict[str, Any], index: dict[str
     missing.extend({"field": f"visual:{item['slide']}", "reason": item["reason"]} for item in deck_info.get("visual_warnings", []))
     artifacts = ["deck.pptx"] + (["deck.pdf"] if export_info.get("pdf") else []) + list(export_info.get("previews", []))
     artifacts += ["audience.json", "outline.json", "pages.json", "timing.json", "evidence_map.json", "qa.json",
-                  "tradeoffs.md", "notes.md", "layout_map.json", "source_inventory.json", "change_log.json"]
+                  "tradeoffs.md", "tradeoffs.json", "notes.md", "layout_map.json", "source_inventory.json", "render_report.json",
+                  "preservation_report.json", "change_log.json", "uncertainty.json"]
     existing_exports = [name for name in artifacts if (out / name).is_file()]
     preliminary_status = "blocked" if missing and context.get("missing_information") else "incomplete"
     if not context.get("missing_information") and all(check.get("result") != "fail" for check in checks):
@@ -110,6 +121,14 @@ def _final_result(context: dict[str, Any], plan: dict[str, Any], index: dict[str
         "runtime_seconds": round(elapsed, 3), "planner": plan.get("planner"),
     }
     change_log = list(plan.get("change_log", []))
+    preservation = deck_info.get("preservation", {})
+    if context.get("starting_deck"):
+        change_log.append({"file": "deck.pptx", "change": f"Preservative edit: {preservation.get('preserved_nonplaceholder_count', 0)} original non-placeholder shapes retained; original notes appended.",
+                           "reason": "Adapt the actual starting deck without silently discarding scientific or design objects."})
+        for removed in preservation.get("removed_slides", []):
+            change_log.append({"file": "deck.pptx", "change": f"Removed trailing original slide {removed.get('slide_number')} ({removed.get('title') or 'untitled'}).",
+                               "reason": removed.get("reason"), "source_slide_id": removed.get("slide_id"),
+                               "text_summary": removed.get("text_summary"), "shape_count": removed.get("shape_count")})
     change_log += [{"file": "outline.json", "change": "Materialized the selected page sequence and evidence map.", "reason": "Audience/time constraints", "at": utc_now()},
                    {"file": "deck.pptx", "change": "Assembled editable slides and embedded notes.", "reason": "semantic_plan.json",
                     "sha256": sha256_file(out / "deck.pptx") if (out / "deck.pptx").is_file() else None},
@@ -125,24 +144,27 @@ def _final_result(context: dict[str, Any], plan: dict[str, Any], index: dict[str
     for field in context.get("contract_fields", []):
         name = field["name"]
         lowered = name.lower().replace("-", "_")
-        if lowered == "change_log" and name != "change_log":
-            result[name] = change_log if field.get("type") not in {"string", "str", "path", "file"} else "change_log.json"
-        elif lowered == "missing_information" and name != "missing_information":
-            result[name] = missing if field.get("type") not in {"string", "str", "path", "file"} else "missing_information.json"
+        if lowered == "change_log":
+            result[name] = change_log if not (_expected_types(field) & {"string", "str", "path", "file"}) else "change_log.json"
+        elif lowered == "missing_information":
+            result[name] = missing if not (_expected_types(field) & {"string", "str", "path", "file"}) else "missing_information.json"
         value = result.get(name)
         if isinstance(value, dict) and "missing_information" in value:
             detail = value["missing_information"]
             missing.append({"field": detail.get("field", name), "reason": detail.get("reason", "Unfilled contract field")})
-    result["missing_information"] = missing
+    result["missing_information_items"] = missing
+    if not any(field["name"] == "missing_information" for field in context.get("contract_fields", [])):
+        result["missing_information"] = missing
     result["verification"] = checks
     for field in context.get("contract_fields", []):
         if field["name"].lower().replace("-", "_") == "verification" and field["name"] != "verification":
-            result[field["name"]] = checks if field.get("type") not in {"string", "str", "path", "file"} else "result.json"
+            result[field["name"]] = checks if not (_expected_types(field) & {"string", "str", "path", "file"}) else "result.json"
+    atomic_write_json(out / "missing_information.json", missing)
     contract_results = contract_checks(result, context.get("contract_fields", []), out)
     result["verification"] = checks + contract_results
     for field in context.get("contract_fields", []):
         if field["name"].lower().replace("-", "_") == "verification" and field["name"] != "verification":
-            result[field["name"]] = result["verification"] if field.get("type") not in {"string", "str", "path", "file"} else "result.json"
+            result[field["name"]] = result["verification"] if not (_expected_types(field) & {"string", "str", "path", "file"}) else "result.json"
     if context.get("parse", {}).get("status") == "failed":
         final_status = "failed"
     elif context.get("missing_information"):
@@ -165,7 +187,7 @@ def _final_result(context: dict[str, Any], plan: dict[str, Any], index: dict[str
                 result[field["name"]] = final_status
     for field in context.get("contract_fields", []):
         if field["name"].lower().replace("-", "_") == "verification" and field["name"] != "verification":
-            result[field["name"]] = result["verification"] if field.get("type") not in {"string", "str", "path", "file"} else "result.json"
+            result[field["name"]] = result["verification"] if not (_expected_types(field) & {"string", "str", "path", "file"}) else "result.json"
     atomic_write_json(out / "missing_information.json", missing)
     atomic_write_json(out / "change_log.json", change_log)
     atomic_write_json(out / "uncertainty.json", result["uncertainty"])
@@ -180,7 +202,7 @@ def execute(args: argparse.Namespace) -> int:
     work.mkdir(parents=True, exist_ok=True)
     context = load_case(args.case)
     atomic_write_json(out / "probe.json", probe_runtime())
-    atomic_write_json(out / "result.json", _early_result(context, "Preparation started; final verification has not completed."))
+    _write_early_result(context, out, "Preparation started; final verification has not completed.")
     index = build_source_index(context)
     context["parse"]["notes"].extend(index.get("warnings", []))
     if index.get("warnings") and context["parse"]["status"] == "ok":
@@ -192,7 +214,7 @@ def execute(args: argparse.Namespace) -> int:
         context.setdefault("missing_information", []).append({"field": f"source:{document.get('alias')}",
                                                               "reason": document.get("error", "Source extraction failed")})
     if failed_sources:
-        atomic_write_json(out / "result.json", _early_result(context, "At least one declared source could not be extracted."))
+        _write_early_result(context, out, "At least one declared source could not be extracted.")
         return 0
     try:
         available_layouts = inspect_layouts(context.get("starting_deck") or context.get("template"))
@@ -206,14 +228,14 @@ def execute(args: argparse.Namespace) -> int:
                   "available_layouts": available_layouts, "assignments": [], "error": layout_error}
     atomic_write_json(out / "layout_map.json", layout_map)
     if context.get("missing_information"):
-        atomic_write_json(out / "result.json", _early_result(context, "Required input is missing; planning stopped without substituting defaults."))
+        _write_early_result(context, out, "Required input is missing; planning stopped without substituting defaults.")
         return 0
     rule_plan = make_rule_plan(context, index)
     atomic_write_json(work / "plan.template.json", rule_plan)
     atomic_write_json(work / "case_snapshot.json", {"case_id": context.get("case_id"), "constraints": context["constraints"],
                                                     "output_contract": context.get("output_contract"), "sources": source_inventory(index)})
     if args.phase == "prepare":
-        atomic_write_json(out / "result.json", _early_result(context, "Preparation complete; agent semantic planning and finalization remain."))
+        _write_early_result(context, out, "Preparation complete; agent semantic planning and finalization remain.")
         return 0
     if args.plan:
         plan_path = Path(args.plan).resolve()
@@ -231,11 +253,12 @@ def execute(args: argparse.Namespace) -> int:
     _write_plan_outputs(plan, out)
     if not plan.get("slides"):
         context.setdefault("missing_information", []).append({"field": "evidence_content", "reason": "No source-grounded slide could be constructed; OCR or readable source text is required."})
-        atomic_write_json(out / "result.json", _early_result(context, "No evidence-bearing slide plan is available."))
+        _write_early_result(context, out, "No evidence-bearing slide plan is available.")
         return 0
     deck_info = build_deck(plan, context, index, work, out)
     atomic_write_json(out / "layout_map.json", deck_info["layout_map"])
-    export_info = export_deck(out / "deck.pptx", out, work, len(plan["slides"]))
+    atomic_write_json(out / "preservation_report.json", deck_info.get("preservation", {}))
+    export_info = export_deck(out / "deck.pptx", out, work, len(plan["slides"]), plan["slides"])
     atomic_write_json(out / "render_report.json", export_info)
     checks, evidence = validate_plan(context, plan, index, deck_info, export_info)
     atomic_write_json(out / "evidence_map.json", evidence)
@@ -264,6 +287,7 @@ def main() -> int:
             context = {"case_id": None, "parse": {"status": "failed", "notes": [str(exc)]}, "missing_information": [], "contract_fields": []}
         result = _early_result(context, f"{type(exc).__name__}: {exc}", failed=True)
         result["case_status"] = "failed"
+        atomic_write_json(out / "missing_information.json", result.get("missing_information_items", result.get("missing_information", [])))
         atomic_write_json(out / "result.json", result)
         return 0
 

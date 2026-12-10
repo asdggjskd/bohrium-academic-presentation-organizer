@@ -9,7 +9,7 @@ from typing import Any
 
 from pptx import Presentation
 from pptx.dml.color import RGBColor
-from pptx.enum.shapes import PP_PLACEHOLDER, MSO_SHAPE
+from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE, PP_PLACEHOLDER
 from pptx.util import Inches, Pt
 
 from .evidence import resolve_document
@@ -73,22 +73,109 @@ def _choose_layout(presentation: Presentation, role: str) -> Any:
     return layouts[min(6, len(layouts) - 1)]
 
 
-def _clear_slide(slide: Any) -> None:
-    for shape in list(slide.shapes):
-        if shape.is_placeholder and shape.placeholder_format.type in FOOTER_TYPES:
-            continue
-        if shape.is_placeholder and shape.placeholder_format.type in BODY_TYPES | TITLE_TYPES:
-            if shape.has_text_frame:
-                shape.text_frame.clear()
-            continue
-        shape._element.getparent().remove(shape._element)
-
-
 def _placeholder(slide: Any, types: set[Any]) -> Any | None:
     for shape in slide.placeholders:
         if shape.placeholder_format.type in types:
             return shape
     return None
+
+
+def _shape_inventory(shapes: Any, parent_path: str = "") -> list[dict[str, Any]]:
+    """Return lightweight, recursive shape snapshots without retaining binary blobs."""
+    records = []
+    for shape in shapes:
+        try:
+            shape_id = int(shape.shape_id)
+        except Exception:
+            shape_id = None
+        path = f"{parent_path}/{shape_id}" if parent_path else str(shape_id)
+        try:
+            shape_type = str(shape.shape_type)
+        except Exception:
+            shape_type = type(shape).__name__
+        try:
+            is_placeholder = bool(shape.is_placeholder)
+        except Exception:
+            is_placeholder = False
+        try:
+            is_picture = shape.shape_type == MSO_SHAPE_TYPE.PICTURE
+        except Exception:
+            is_picture = False
+        try:
+            has_chart = bool(shape.has_chart)
+        except Exception:
+            has_chart = False
+        try:
+            has_table = bool(shape.has_table)
+        except Exception:
+            has_table = False
+        try:
+            is_group = shape.shape_type == MSO_SHAPE_TYPE.GROUP
+        except Exception:
+            is_group = False
+        kind = ("picture" if is_picture else "chart" if has_chart else
+                "table" if has_table else "group" if is_group else "other")
+        record = {
+            "shape_id": shape_id, "name": str(getattr(shape, "name", "")),
+            "type": shape_type, "kind": kind, "path": path,
+            "parent_path": parent_path or None, "is_top_level": not bool(parent_path),
+            "is_placeholder": is_placeholder, "has_chart": has_chart, "has_table": has_table,
+        }
+        if is_placeholder:
+            try:
+                record["placeholder_type"] = str(shape.placeholder_format.type)
+                record["placeholder_idx"] = int(shape.placeholder_format.idx)
+            except Exception:
+                pass
+        for field in ("left", "top", "width", "height"):
+            try:
+                record[field] = int(getattr(shape, field))
+            except Exception:
+                record[field] = None
+        try:
+            if shape.has_text_frame:
+                record["text_summary"] = canonical_text(shape.text)[:240]
+        except Exception:
+            pass
+        if is_picture:
+            try:
+                record["image_sha256"] = hashlib.sha256(shape.image.blob).hexdigest()
+            except Exception as exc:
+                record["image_sha256"] = None
+                record["snapshot_warning"] = f"Picture blob could not be hashed: {exc}"
+        records.append(record)
+        if is_group:
+            try:
+                records.extend(_shape_inventory(shape.shapes, path))
+            except Exception as exc:
+                record["snapshot_warning"] = f"Group children could not be inspected: {exc}"
+    return records
+
+
+def _shape_action(snapshot: dict[str, Any], action: str = "retained") -> dict[str, Any]:
+    return {key: snapshot.get(key) for key in ("shape_id", "name", "type", "kind", "path")} | {"action": action}
+
+
+def _removed_slide_record(slide: Any, slide_number: int, original_count: int, planned_count: int) -> dict[str, Any]:
+    inventory = _shape_inventory(slide.shapes)
+    title = _placeholder(slide, TITLE_TYPES)
+    title_text = ""
+    if title is not None:
+        try:
+            title_text = canonical_text(title.text)
+        except Exception:
+            pass
+    texts = [record.get("text_summary", "") for record in inventory if record.get("text_summary")]
+    text_summary = canonical_text(" ".join(texts))
+    if len(text_summary) > 600:
+        text_summary = text_summary[:597] + "..."
+    return {
+        "slide_number": slide_number, "slide_id": getattr(slide, "slide_id", None),
+        "title": title_text, "text_summary": text_summary,
+        "shape_count": sum(1 for record in inventory if record["is_top_level"]),
+        "reason": (f"Starting deck has {original_count} slides but the plan requires {planned_count}; "
+                   "removed this trailing slide beyond the plan. No earlier slide was removed."),
+    }
 
 
 def _set_run(run: Any, size: int, font: dict[str, Any], color: RGBColor = DARK, bold: bool = False) -> None:
@@ -99,17 +186,41 @@ def _set_run(run: Any, size: int, font: dict[str, Any], color: RGBColor = DARK, 
         run.font.name = font["family"]
 
 
-def _fit_size(text: str, width: int, height: int, start: int, minimum: int) -> tuple[int, bool]:
+def _fit_size(text: str, width: int, height: int, start: int, minimum: int,
+              paragraph_space_after: float = 0) -> tuple[int, bool]:
+    """Estimate wrapped height for every explicit paragraph, not only the first claim."""
     import unicodedata
 
     width_pt = max(20, width / 12700 - 18)
     height_pt = max(20, height / 12700 - 14)
-    weight = sum(1.8 if unicodedata.east_asian_width(char) in {"W", "F"} else 1.0 for char in text)
-    for size in range(start, max(minimum - 1, start - 4), -1):
-        lines = max(1, math.ceil(weight * size * 0.52 / width_pt))
-        if lines * size * 1.23 <= height_pt:
+    paragraphs = str(text).split("\n")
+
+    def weight(value: str) -> float:
+        return sum(1.8 if unicodedata.east_asian_width(char) in {"W", "F"} else 1.0 for char in value)
+
+    start = max(start, minimum)
+    for size in range(start, minimum - 1, -1):
+        required_height = 0.0
+        for position, paragraph in enumerate(paragraphs):
+            lines = max(1, math.ceil(weight(paragraph) * size * 0.52 / width_pt))
+            required_height += lines * size * 1.23
+            if position < len(paragraphs) - 1:
+                required_height += paragraph_space_after
+        if required_height <= height_pt:
             return size, False
-    return max(minimum, start - 4), True
+    return minimum, True
+
+
+def _write_title(shape: Any, text: str, font: dict[str, Any]) -> dict[str, Any]:
+    frame = shape.text_frame
+    frame.clear()
+    frame.word_wrap = True
+    size, overflow = _fit_size(text, shape.width, shape.height, 27, 16)
+    run = frame.paragraphs[0].add_run()
+    run.text = text
+    _set_run(run, size, font, DARK, True)
+    return {"title_font_pt": size, "title_estimated_overflow": overflow,
+            "title_text_characters": len(text)}
 
 
 def _write_text(shape: Any, slide: dict[str, Any], font: dict[str, Any], has_visual: bool) -> dict[str, Any]:
@@ -123,7 +234,18 @@ def _write_text(shape: Any, slide: dict[str, Any], font: dict[str, Any], has_vis
     if has_visual:
         shape.width = int(shape.width * 0.53)
     claim = str(slide.get("claim", ""))
-    size, overflow = _fit_size(claim, shape.width, shape.height, 23 if not has_visual else 20, 17)
+    bullets = []
+    seen = {comparable_text(claim)}
+    for item in as_list(slide.get("on_slide")):
+        text = canonical_text(item)
+        if not text or comparable_text(text) in seen:
+            continue
+        seen.add(comparable_text(text))
+        bullets.append(text)
+    # This is the exact complete text to be rendered: claim plus every retained bullet.
+    complete_text = "\n".join([claim] + ["• " + text for text in bullets])
+    size, overflow = _fit_size(complete_text, shape.width, shape.height,
+                               23 if not has_visual else 20, 12, paragraph_space_after=9)
     paragraph = frame.paragraphs[0]
     paragraph.text = ""
     from pptx.oxml.xmlchemy import OxmlElement
@@ -133,18 +255,63 @@ def _write_text(shape: Any, slide: dict[str, Any], font: dict[str, Any], has_vis
     run.text = claim
     _set_run(run, size, font, DARK, True)
     paragraph.space_after = Pt(12)
-    seen = {comparable_text(claim)}
-    for item in as_list(slide.get("on_slide")):
-        text = canonical_text(item)
-        if not text or comparable_text(text) in seen:
-            continue
-        seen.add(comparable_text(text))
+    for text in bullets:
         paragraph = frame.add_paragraph()
+        properties = paragraph._p.get_or_add_pPr()
+        properties.append(OxmlElement("a:buNone"))
         run = paragraph.add_run()
         run.text = "• " + text
-        _set_run(run, 17 if has_visual else 19, font, DARK)
+        _set_run(run, size, font, DARK)
         paragraph.space_after = Pt(7)
-    return {"claim_font_pt": size, "estimated_overflow": overflow}
+    return {"claim_font_pt": size, "body_font_pt": size, "bullet_font_pt": size,
+            "estimated_overflow": overflow, "body_estimated_overflow": overflow,
+            "body_text_characters": len(complete_text), "body_bullet_count": len(bullets),
+            "fit_includes_claim_and_all_bullets": True}
+
+
+def _resolve_visual(visual: dict[str, Any] | None, index: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """Resolve an asset only by exact asset_id; never substitute another visual."""
+    resolved = dict(visual or {})
+    if resolved.get("type", "none") in {"none", "text", "table"}:
+        return resolved, None
+    if "asset_id" not in resolved:
+        return resolved, "A source visual requires an exact registered asset_id; no fallback image was selected."
+    asset_id = resolved["asset_id"]
+    if asset_id is None or not str(asset_id):
+        return resolved, ("Visual asset_id is empty; exact lookup in index['assets'] was not possible, "
+                          "so no visual was rendered and no fallback image was selected.")
+    needle = str(asset_id)
+    assets = index.get("assets")
+    matches = []
+    if isinstance(assets, dict):
+        for key, asset in assets.items():
+            if not isinstance(asset, dict):
+                continue
+            record_id = asset.get("asset_id", asset.get("id"))
+            if str(key) == needle or (record_id is not None and str(record_id) == needle):
+                matches.append(asset)
+    elif isinstance(assets, (list, tuple)):
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            record_id = asset.get("asset_id", asset.get("id"))
+            if record_id is not None and str(record_id) == needle:
+                matches.append(asset)
+    if not matches:
+        return resolved, (f"Visual asset_id {needle!r} was not found by exact lookup in index['assets']; "
+                          "no visual was rendered and no fallback image was selected.")
+    if len(matches) > 1:
+        return resolved, (f"Visual asset_id {needle!r} has multiple exact matches in index['assets']; "
+                          "the ambiguous asset was not rendered and no fallback image was selected.")
+    asset = matches[0]
+    for field in ("source", "page", "bbox", "caption"):
+        if field in asset:
+            resolved[field] = asset[field]
+    if "type" in asset:
+        resolved["type"] = asset["type"]
+    elif resolved.get("type", "none") == "none":
+        resolved["type"] = "source_crop" if asset.get("bbox") is not None else "source_page"
+    return resolved, None
 
 
 def _render_visual(slide: dict[str, Any], index: dict[str, Any], work: Path) -> tuple[Path | None, str | None]:
@@ -163,7 +330,7 @@ def _render_visual(slide: dict[str, Any], index: dict[str, Any], work: Path) -> 
                 return None, "Visual page is outside the source PDF."
             page = pdf[page_number - 1]
             clip = None
-            bbox = visual.get("bbox")
+            bbox = visual.get("bbox") if visual.get("type") == "source_crop" else None
             if bbox is not None:
                 if not isinstance(bbox, list) or len(bbox) != 4:
                     return None, "Visual bbox must contain four numbers."
@@ -176,7 +343,9 @@ def _render_visual(slide: dict[str, Any], index: dict[str, Any], work: Path) -> 
                     return None, "Visual bbox does not intersect the source page."
             target = work / "visuals" / f"{safe_stem(slide.get('id'))}.png"
             target.parent.mkdir(parents=True, exist_ok=True)
-            pixmap = page.get_pixmap(matrix=fitz.Matrix(1.7, 1.7), clip=clip, alpha=False)
+            extent = clip if clip is not None else page.rect
+            scale = max(1.7, min(3.0, 1400.0 / max(1.0, extent.width)))
+            pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, alpha=False)
             pixmap.save(target)
             return target, None
     except Exception as exc:
@@ -195,6 +364,97 @@ def _add_picture_contain(slide: Any, path: Path, left: int, top: int, width: int
                              width=actual_width, height=actual_height)
 
 
+def _write_notes(slide: Any, note_text: str, original_notes: str) -> str:
+    """Append to existing notes paragraphs; never replace non-empty original notes."""
+    frame = slide.notes_slide.notes_text_frame
+    if original_notes:
+        frame.add_paragraph().text = ""
+        frame.add_paragraph().text = "--- APPENDED SCRIPT ---"
+        for line in note_text.splitlines():
+            frame.add_paragraph().text = line
+        return "appended"
+    frame.text = note_text
+    return "written"
+
+
+def _geometry(shape: Any) -> dict[str, int | None]:
+    values = {}
+    for field in ("left", "top", "width", "height"):
+        try:
+            values[field] = int(getattr(shape, field))
+        except Exception:
+            values[field] = None
+    return values
+
+
+def _verify_reopened_originals(retained_slides: list[dict[str, Any]], reopened: Presentation,
+                               original_notes: dict[int, str]) -> dict[str, Any]:
+    checks = []
+    for entry in retained_slides:
+        position = entry["slide_number"] - 1
+        if position >= len(reopened.slides):
+            entry["reopen"] = {"all_original_visuals_preserved": False,
+                               "error": "Retained slide is absent after reopening."}
+            continue
+        current = _shape_inventory(reopened.slides[position].shapes)
+        slide_checks = []
+        for original in entry["shapes"]:
+            kind = original.get("kind")
+            if kind not in {"picture", "chart", "table"}:
+                continue
+            candidates = [shape for shape in current if shape.get("shape_id") == original.get("shape_id") and
+                          shape.get("name") == original.get("name")]
+            if not candidates:
+                candidates = [shape for shape in current if shape.get("shape_id") == original.get("shape_id")]
+            same_kind = [shape for shape in candidates if shape.get("kind") == kind]
+            exists = bool(same_kind)
+            sha256_match = None
+            current_sha256 = None
+            if kind == "picture":
+                current_sha256 = same_kind[0].get("image_sha256") if same_kind else None
+                if original.get("image_sha256") is not None:
+                    sha256_match = current_sha256 == original.get("image_sha256")
+            preserved = exists and sha256_match is not False
+            check = {
+                "slide": entry["slide"], "slide_number": entry["slide_number"],
+                "shape_id": original.get("shape_id"), "name": original.get("name"),
+                "type": original.get("type"), "kind": kind, "path": original.get("path"),
+                "exists_after_reopen": exists, "original_image_sha256": original.get("image_sha256"),
+                "reopened_image_sha256": current_sha256, "image_sha256_match": sha256_match,
+                "preserved": preserved,
+            }
+            checks.append(check)
+            slide_checks.append(check)
+        entry["reopen"] = {
+            "all_original_visuals_preserved": all(check["preserved"] for check in slide_checks),
+            "visual_checks": slide_checks,
+        }
+        original = original_notes.get(position, "")
+        if original:
+            try:
+                reopened_notes = reopened.slides[position].notes_slide.notes_text_frame.text or ""
+                entry["notes"]["original_prefix_retained_after_reopen"] = reopened_notes.startswith(original)
+            except Exception as exc:
+                entry["notes"]["original_prefix_retained_after_reopen"] = False
+                entry["notes"]["reopen_warning"] = str(exc)
+    kind_counts = {kind: sum(1 for check in checks if check["kind"] == kind)
+                   for kind in ("picture", "chart", "table")}
+    retained_slides_ok = all(entry.get("reopen", {}).get("all_original_visuals_preserved", False)
+                             for entry in retained_slides)
+    all_preserved = retained_slides_ok and all(check["preserved"] for check in checks)
+    return {
+        "status": "pass" if all_preserved else "fail",
+        "all_original_visuals_preserved": all_preserved,
+        "pictures_preserved": all(check["preserved"] for check in checks if check["kind"] == "picture"),
+        "charts_preserved": all(check["preserved"] for check in checks if check["kind"] == "chart"),
+        "tables_preserved": all(check["preserved"] for check in checks if check["kind"] == "table"),
+        "original_picture_count": kind_counts["picture"],
+        "original_chart_count": kind_counts["chart"],
+        "original_table_count": kind_counts["table"],
+        "checks": checks,
+    }
+
+
 def build_deck(plan: dict[str, Any], context: dict[str, Any], index: dict[str, Any], work: Path, out: Path) -> dict[str, Any]:
     base = context.get("starting_deck") or context.get("template")
     presentation = Presentation(base) if base else Presentation()
@@ -209,22 +469,61 @@ def build_deck(plan: dict[str, Any], context: dict[str, Any], index: dict[str, A
                          template_presentation.slide_height == presentation.slide_height)
         template_compatible = (_theme_signature(context["template"]) == _theme_signature(context["starting_deck"]) and
                                template_layout_names.issubset(starting_layout_names) and same_geometry)
-    reusing = bool(context.get("starting_deck") and len(presentation.slides))
-    if base and not reusing:
+
+    has_starting_deck = bool(context.get("starting_deck"))
+    original_slides = list(presentation.slides) if has_starting_deck else []
+    original_slide_count = len(original_slides)
+    planned_count = len(plan["slides"])
+    retained_count = min(original_slide_count, planned_count)
+    retained_slides = []
+    removed_slides = []
+    original_notes: dict[int, str] = {}
+    for position, slide in enumerate(original_slides):
+        if position >= retained_count:
+            removed_slides.append(_removed_slide_record(slide, position + 1, original_slide_count, planned_count))
+            continue
+        snapshots = _shape_inventory(slide.shapes)
+        try:
+            notes_text = slide.notes_slide.notes_text_frame.text or ""
+        except Exception:
+            notes_text = ""
+        original_notes[position] = notes_text
+        retained_slides.append({
+            "slide": plan["slides"][position].get("id", f"S{position + 1:02d}"),
+            "slide_number": position + 1, "source_slide_id": getattr(slide, "slide_id", None),
+            "snapshot": "before_edit", "shapes": snapshots,
+            "shape_actions": [_shape_action(snapshot) for snapshot in snapshots],
+            "added_shapes": [], "text_updates": [],
+            "preserved_nonplaceholder_count": sum(1 for snapshot in snapshots if snapshot["is_top_level"] and
+                                                   not snapshot["is_placeholder"]),
+            "notes": {"original_characters": len(notes_text),
+                      "original_sha256": hashlib.sha256(notes_text.encode("utf-8")).hexdigest(),
+                      "action": "pending"},
+        })
+
+    # Only a template's example slides are disposable; no starting-deck slide is removed here.
+    if base and not has_starting_deck:
         while len(presentation.slides):
             _remove_slide(presentation, 0)
-    while len(presentation.slides) < len(plan["slides"]):
-        presentation.slides.add_slide(_choose_layout(presentation, "evidence"))
-    while len(presentation.slides) > len(plan["slides"]):
+    while len(presentation.slides) < planned_count:
+        position = len(presentation.slides)
+        role = str(plan["slides"][position].get("role", "evidence"))
+        presentation.slides.add_slide(_choose_layout(presentation, role))
+    # Starting-deck overflow can only be removed from the tail, and every removal was logged above.
+    while len(presentation.slides) > planned_count:
         _remove_slide(presentation, len(presentation.slides) - 1)
+
     font = discover_font(plan.get("language", "en"), plan.get("requested_font"))
     assignments = []
     fit_checks = []
     visual_warnings = []
+    text_updates = []
+    added_slides = []
     width, height = presentation.slide_width, presentation.slide_height
     for position, (slide_model, slide) in enumerate(zip(plan["slides"], presentation.slides)):
-        if reusing:
-            _clear_slide(slide)
+        retained = retained_slides[position] if position < retained_count else None
+        original_top_level_ids = {snapshot["shape_id"] for snapshot in retained["shapes"]
+                                  if snapshot["is_top_level"]} if retained else set()
         if not base:
             slide.background.fill.solid()
             slide.background.fill.fore_color.rgb = RGBColor(250, 252, 254)
@@ -233,19 +532,36 @@ def build_deck(plan: dict[str, Any], context: dict[str, Any], index: dict[str, A
             band.fill.fore_color.rgb = ACCENT
             band.line.fill.background()
         title = _placeholder(slide, TITLE_TYPES)
+        if title is not None and not getattr(title, "has_text_frame", False):
+            title = None
+        title_was_placeholder = title is not None
         if title is None:
             title = slide.shapes.add_textbox(int(width * 0.055), int(height * 0.065), int(width * 0.89), int(height * 0.105))
-        title.text_frame.clear()
-        title.text_frame.word_wrap = True
-        run = title.text_frame.paragraphs[0].add_run()
-        run.text = str(slide_model.get("title") or slide_model.get("role") or "Evidence")
-        _set_run(run, 27, font, DARK, True)
+        old_title = title.text if title_was_placeholder else ""
+        old_title_geometry = _geometry(title)
+        title_text = str(slide_model.get("title") or slide_model.get("role") or "Evidence")
+        title_fit = _write_title(title, title_text, font)
+
         body = _placeholder(slide, BODY_TYPES)
+        if body is not None and not getattr(body, "has_text_frame", False):
+            body = None
+        body_was_placeholder = body is not None
         if body is None:
             body = slide.shapes.add_textbox(int(width * 0.065), int(height * 0.25), int(width * 0.86), int(height * 0.54))
-        visual_path, visual_warning = _render_visual(slide_model, index, work)
+        old_body = body.text if body_was_placeholder else ""
+        old_body_geometry = _geometry(body)
+        resolved_visual, visual_warning = _resolve_visual(slide_model.get("visual"), index)
+        resolved_slide_model = dict(slide_model) | {"visual": resolved_visual}
+        visual_path = None
         if visual_warning:
-            visual_warnings.append({"slide": slide_model["id"], "reason": visual_warning})
+            warning = {"slide": slide_model["id"], "reason": visual_warning}
+            if resolved_visual.get("asset_id") is not None:
+                warning["asset_id"] = resolved_visual.get("asset_id")
+            visual_warnings.append(warning)
+        else:
+            visual_path, visual_warning = _render_visual(resolved_slide_model, index, work)
+            if visual_warning:
+                visual_warnings.append({"slide": slide_model["id"], "reason": visual_warning})
         label_top = max(int(height * 0.18), int(title.top + title.height + height * 0.005))
         body_top = max(int(height * 0.25), int(label_top + height * 0.05))
         body.left = int(width * 0.065)
@@ -253,8 +569,29 @@ def build_deck(plan: dict[str, Any], context: dict[str, Any], index: dict[str, A
         body.width = int(width * 0.87)
         body.height = max(int(height * 0.2), int(height * 0.86) - body_top)
         fit = _write_text(body, slide_model, font, visual_path is not None)
+        fit.update(title_fit)
+        fit["estimated_overflow"] = bool(fit["body_estimated_overflow"] or fit["title_estimated_overflow"])
         fit.update({"slide": slide_model["id"]})
         fit_checks.append(fit)
+
+        if retained:
+            for shape, field, old_text, new_text, old_geometry, was_placeholder in (
+                    (title, "title", old_title, title.text, old_title_geometry, title_was_placeholder),
+                    (body, "body", old_body, body.text, old_body_geometry, body_was_placeholder)):
+                update = {"slide": slide_model["id"], "slide_number": position + 1,
+                          "field": field, "shape_id": getattr(shape, "shape_id", None),
+                          "shape_name": getattr(shape, "name", ""), "shape_type": str(shape.shape_type),
+                          "action": "updated_placeholder" if was_placeholder else "added_textbox",
+                          "old_text": old_text, "new_text": new_text,
+                          "old_geometry": old_geometry, "new_geometry": _geometry(shape)}
+                retained["text_updates"].append(update)
+                text_updates.append(update)
+                action = "text_updated" if field == "title" else "text_and_geometry_updated"
+                for shape_action in retained["shape_actions"]:
+                    if shape_action["path"] == str(getattr(shape, "shape_id", None)):
+                        shape_action["action"] = action
+                        shape_action["field"] = field
+
         strength = str(slide_model.get("evidence_strength", "moderate"))
         label = slide.shapes.add_textbox(int(width * 0.065), label_top, int(width * 0.6), int(height * 0.045))
         label_run = label.text_frame.paragraphs[0].add_run()
@@ -279,7 +616,8 @@ def build_deck(plan: dict[str, Any], context: dict[str, Any], index: dict[str, A
             _add_picture_contain(slide, visual_path, picture_left, picture_top, picture_width, picture_height)
             caption = slide.shapes.add_textbox(picture_left, int(height * 0.835), picture_width, int(height * 0.055))
             caption_run = caption.text_frame.paragraphs[0].add_run()
-            caption_run.text = str(slide_model["visual"].get("caption", "Original source visual; see evidence map."))
+            caption_text = resolved_visual.get("caption")
+            caption_run.text = str(caption_text if caption_text is not None else "Original source visual; see evidence map.")
             _set_run(caption_run, 9, font, MUTED)
         notes = slide_model.get("notes", {})
         note_text = "\n".join([
@@ -289,22 +627,47 @@ def build_deck(plan: dict[str, Any], context: dict[str, Any], index: dict[str, A
             "EVIDENCE: " + "; ".join(locators),
         ])
         try:
-            slide.notes_slide.notes_text_frame.text = note_text
-            notes_status = "written"
+            notes_status = _write_notes(slide, note_text, original_notes.get(position, ""))
         except Exception as exc:
             notes_status = f"failed: {exc}"
+        if retained:
+            retained["notes"].update({"action": notes_status, "appended_characters": len(note_text)})
         assignments.append({"slide": slide_model["id"], "slide_number": position + 1,
+                            "role": slide_model.get("role", "evidence"),
+                            "origin": "retained" if retained else "added",
                             "layout": slide.slide_layout.name, "title_placeholder": title.is_placeholder,
                             "body_placeholder": body.is_placeholder, "notes": notes_status})
+        if not retained:
+            added_slides.append({"slide": slide_model["id"], "slide_number": position + 1,
+                                 "role": slide_model.get("role", "evidence"), "layout": slide.slide_layout.name})
+        if retained:
+            current_shapes = _shape_inventory(slide.shapes)
+            for snapshot in current_shapes:
+                if snapshot["is_top_level"] and snapshot["shape_id"] not in original_top_level_ids:
+                    action = _shape_action(snapshot, "added")
+                    action["reason"] = "New plan content; no original non-placeholder shape was removed."
+                    retained["added_shapes"].append(action)
+                    retained["shape_actions"].append(action)
+
     target = out / "deck.pptx"
     presentation.save(target)
     reopened = Presentation(str(target))
+    reopen_verification = _verify_reopened_originals(retained_slides, reopened, original_notes)
+    preservation = {
+        "mode": "preservative_edit" if has_starting_deck else "new_deck",
+        "starting_slide_count": original_slide_count, "planned_slide_count": planned_count,
+        "retained_slide_count": len(retained_slides), "retained_slides": retained_slides,
+        "text_updates": text_updates, "removed_slides": removed_slides, "added_slides": added_slides,
+        "preserved_nonplaceholder_count": sum(entry["preserved_nonplaceholder_count"] for entry in retained_slides),
+        "reopen": reopen_verification,
+    }
     return {"deck": str(target), "slide_width": width, "slide_height": height,
             "base_deck": base,
             "template_used": bool(context.get("template")) and (base == context.get("template") or template_compatible),
             "template_compatible_with_start": template_compatible,
-            "starting_deck_used": bool(context.get("starting_deck")), "font": font,
+            "starting_deck_used": has_starting_deck, "font": font,
             "layout_map": {"available_layouts": original_layouts, "assignments": assignments},
             "fit_checks": fit_checks, "visual_warnings": visual_warnings,
             "reopened_slide_count": len(reopened.slides),
-            "notes_nonempty": [bool(canonical_text(slide.notes_slide.notes_text_frame.text)) for slide in reopened.slides]}
+            "notes_nonempty": [bool(canonical_text(slide.notes_slide.notes_text_frame.text)) for slide in reopened.slides],
+            "preservation": preservation}

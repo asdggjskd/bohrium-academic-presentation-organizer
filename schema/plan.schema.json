@@ -58,26 +58,35 @@
     },
     "slide": {
       "type": "object",
-      "required": ["id", "section", "role", "title", "claim", "on_slide", "evidence_strength", "evidence", "selection_reason", "visual", "notes"],
+      "required": ["id", "section", "role", "title", "claim", "on_slide", "evidence_strength", "strength_basis", "evidence", "selection_reason", "visual", "notes"],
       "properties": {
         "id": {"type": "string"},
         "section": {"enum": ["main", "appendix"]},
         "role": {"enum": ["title", "problem", "background", "method", "innovation", "result", "limitation", "next_steps", "conclusion", "evidence", "appendix"]},
         "title": {"type": "string", "minLength": 1},
         "claim": {"type": "string", "minLength": 1, "description": "Exactly one central claim; its scientific numbers must occur in the evidence quotes."},
-        "on_slide": {"type": "array", "items": {"type": "string"}, "description": "Concise supporting text; avoid duplicating the claim."},
+        "on_slide": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "Concise supporting text; avoid duplicating the claim."},
         "evidence_strength": {"enum": ["strong", "moderate", "weak", "speculative"]},
+        "strength_basis": {"type": "string", "minLength": 1, "description": "Case-specific design, directness, replication, uncertainty, or limitation basis; a significance word alone is insufficient."},
         "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evidence"}},
         "selection_reason": {"type": "string", "minLength": 1, "description": "Why this claim, for this audience, at this position."},
         "visual": {
           "type": "object",
+          "required": ["type", "relevance"],
           "properties": {
             "type": {"enum": ["none", "source_page", "source_crop", "text", "table"]},
+            "asset_id": {"type": "string", "description": "Exact identifier from source_inventory.json assets; never substitute the largest image."},
             "source": {"type": "string"},
-            "page": {"type": "integer"},
-            "bbox": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "PDF points or normalized x0,y0,x1,y1; only for a real source crop."},
-            "caption": {"type": "string"}
-          }
+            "page": {"type": "integer", "minimum": 1},
+            "bbox": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "PDF points or normalized x0,y0,x1,y1; only for a registered source crop."},
+            "label": {"type": "string"},
+            "caption": {"type": "string"},
+            "relevance": {"type": "string", "minLength": 1, "description": "Explicit label reference or caption/claim overlap tying this asset to the page claim."}
+          },
+          "allOf": [
+            {"if": {"properties": {"type": {"enum": ["source_page", "source_crop"]}}}, "then": {"required": ["asset_id", "source", "page", "label", "caption"]}},
+            {"if": {"properties": {"type": {"const": "source_crop"}}}, "then": {"required": ["bbox"]}}
+          ]
         },
         "notes": {"$ref": "#/$defs/notes"}
       }
@@ -89,6 +98,9 @@
         "omitted": {"type": "string", "minLength": 1},
         "reason": {"type": "string", "minLength": 1},
         "destination": {"enum": ["omitted", "appendix"]},
+        "audience_goal": {"type": "string"},
+        "time_reason": {"type": "string"},
+        "candidate_rank": {"type": "integer", "minimum": 1},
         "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evidence"}}
       }
     },
@@ -99,7 +111,7 @@
         "id": {"type": "string"},
         "category": {"type": "string", "description": "Cover mechanism/method, data, controls, limitations, reproducibility, and interpretation where supported."},
         "question": {"type": "string", "minLength": 1},
-        "answer_points": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "answer_points": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
         "support_slide_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
         "backup_slide_ids": {"type": "array", "items": {"type": "string"}},
         "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evidence"}}
