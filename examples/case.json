@@ -1,0 +1,27 @@
+{
+  "case_id": "synthetic-organize-example",
+  "source_material": "source.md",
+  "report_goal": "Review the evidence and boundaries of the synthetic scheduling example.",
+  "audience": {
+    "type": "review",
+    "prior_knowledge": "Basic queueing concepts",
+    "concerns": ["controls", "numerical consistency", "limitations"]
+  },
+  "duration_minutes": 8,
+  "slide_count": 8,
+  "slide_mode": "exact",
+  "slide_scope": "total",
+  "output_contract": {
+    "case_id": "string",
+    "case_status": "string",
+    "deck": "string",
+    "outline": {"type": "array"},
+    "evidence_map": {"type": "array"},
+    "qa": {"type": "array"},
+    "tradeoffs": {"type": "array"},
+    "time_budget": {"type": "object"},
+    "verification": {"type": "array"},
+    "uncertainty": {"type": "array"}
+  },
+  "example_only": true
+}

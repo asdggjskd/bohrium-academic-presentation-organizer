@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Semantic presentation plan",
+  "type": "object",
+  "required": ["planner", "report_goal", "language", "audience", "slides", "tradeoffs", "qa", "contract_values", "change_log", "uncertainty"],
+  "properties": {
+    "schema_version": {"type": "string"},
+    "planner": {"type": "string", "description": "Use agent after scientific and narrative review; rule_based identifies the untouched fallback."},
+    "report_goal": {"type": "string", "minLength": 1},
+    "language": {"type": "string", "description": "Output language, such as en or zh-CN."},
+    "requested_font": {"type": ["string", "null"], "description": "Case-required family; a discovered fallback is recorded when unavailable."},
+    "audience": {
+      "type": "object",
+      "required": ["kind", "description", "prior_knowledge", "concerns", "anticipated_objections", "terminology_scope"],
+      "properties": {
+        "kind": {"enum": ["group_meeting", "defense", "review", "general"]},
+        "description": {"type": "string"},
+        "prior_knowledge": {"type": "string", "minLength": 1},
+        "concerns": {"type": "array", "minItems": 1},
+        "anticipated_objections": {"type": "array", "minItems": 1},
+        "terminology_scope": {"type": "string", "minLength": 1}
+      }
+    },
+    "slides": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/slide"},
+      "description": "Respect the exact/max count and appendix scope in case_snapshot.json. Use S01... for main and A01... for appendix."
+    },
+    "tradeoffs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/tradeoff"}},
+    "qa": {"type": "array", "minItems": 8, "items": {"$ref": "#/$defs/qa"}},
+    "contract_values": {"type": "object", "description": "Map every original output_contract key to its required value/type. Do not override computed status with optimistic text."},
+    "change_log": {"type": "array", "items": {"type": "object"}},
+    "uncertainty": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "evidence": {
+      "type": "object",
+      "required": ["source", "quote"],
+      "properties": {
+        "source": {"type": "string", "description": "Exact alias from source_inventory.json."},
+        "page": {"type": "integer", "minimum": 1, "description": "Physical PDF page or PPTX slide number."},
+        "line": {"type": "integer", "minimum": 1},
+        "section": {"type": "string"},
+        "figure": {"type": "string"},
+        "table": {"type": "string"},
+        "quote": {"type": "string", "minLength": 4, "description": "Verbatim contiguous source text; whitespace may differ, wording and numbers may not."}
+      }
+    },
+    "notes": {
+      "type": "object",
+      "required": ["transition", "emphasis", "pause", "delivery"],
+      "properties": {
+        "transition": {"type": "string", "minLength": 1},
+        "emphasis": {"type": "string", "minLength": 1},
+        "pause": {"type": "string", "minLength": 1},
+        "delivery": {"type": "string", "minLength": 1, "description": "Explain interpretation or audience relevance; do not repeat the claim or bullets."}
+      }
+    },
+    "slide": {
+      "type": "object",
+      "required": ["id", "section", "role", "title", "claim", "on_slide", "evidence_strength", "evidence", "selection_reason", "visual", "notes"],
+      "properties": {
+        "id": {"type": "string"},
+        "section": {"enum": ["main", "appendix"]},
+        "role": {"enum": ["title", "problem", "background", "method", "innovation", "result", "limitation", "next_steps", "conclusion", "evidence", "appendix"]},
+        "title": {"type": "string", "minLength": 1},
+        "claim": {"type": "string", "minLength": 1, "description": "Exactly one central claim; its scientific numbers must occur in the evidence quotes."},
+        "on_slide": {"type": "array", "items": {"type": "string"}, "description": "Concise supporting text; avoid duplicating the claim."},
+        "evidence_strength": {"enum": ["strong", "moderate", "weak", "speculative"]},
+        "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evidence"}},
+        "selection_reason": {"type": "string", "minLength": 1, "description": "Why this claim, for this audience, at this position."},
+        "visual": {
+          "type": "object",
+          "properties": {
+            "type": {"enum": ["none", "source_page", "source_crop", "text", "table"]},
+            "source": {"type": "string"},
+            "page": {"type": "integer"},
+            "bbox": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "PDF points or normalized x0,y0,x1,y1; only for a real source crop."},
+            "caption": {"type": "string"}
+          }
+        },
+        "notes": {"$ref": "#/$defs/notes"}
+      }
+    },
+    "tradeoff": {
+      "type": "object",
+      "required": ["omitted", "reason", "destination", "evidence"],
+      "properties": {
+        "omitted": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1},
+        "destination": {"enum": ["omitted", "appendix"]},
+        "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evidence"}}
+      }
+    },
+    "qa": {
+      "type": "object",
+      "required": ["id", "category", "question", "answer_points", "support_slide_ids", "backup_slide_ids", "evidence"],
+      "properties": {
+        "id": {"type": "string"},
+        "category": {"type": "string", "description": "Cover mechanism/method, data, controls, limitations, reproducibility, and interpretation where supported."},
+        "question": {"type": "string", "minLength": 1},
+        "answer_points": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "support_slide_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "backup_slide_ids": {"type": "array", "items": {"type": "string"}},
+        "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evidence"}}
+      }
+    }
+  }
+}

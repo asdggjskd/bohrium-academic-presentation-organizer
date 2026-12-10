@@ -1,0 +1,25 @@
+{
+  "routes": {
+    "group_meeting": {
+      "extra_roles": ["method", "next_steps", "result", "method"],
+      "priority": "Method validity, progress, risks, and decisions needed from collaborators",
+      "background": "Only shared-context gaps needed to understand the method"
+    },
+    "defense": {
+      "extra_roles": ["innovation", "method", "result", "limitation"],
+      "priority": "Contribution, methodological control, limitations, and ownership of conclusions",
+      "background": "Enough to define the research gap and the claimed contribution"
+    },
+    "review": {
+      "extra_roles": ["result", "evidence", "method", "limitation"],
+      "priority": "Effect evidence, controls, robustness, and claim boundaries",
+      "background": "Only context required to evaluate the evidence"
+    },
+    "general": {
+      "extra_roles": ["background", "method", "result", "evidence"],
+      "priority": "Problem motivation, essential method, core evidence, and limitations",
+      "background": "Define prerequisites and avoid specialist detail that does not serve a claim"
+    }
+  },
+  "timing_weights": {"title": 0.5, "method": 1.5, "innovation": 1.3, "result": 0.7, "limitation": 0.8, "conclusion": 0.7, "next_steps": 0.8}
+}

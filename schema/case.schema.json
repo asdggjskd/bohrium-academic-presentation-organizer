@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Accepted case interface (flexible field names)",
+  "type": "object",
+  "required": ["case_id", "audience", "duration_minutes"],
+  "properties": {
+    "case_id": {"type": "string"},
+    "audience": {"description": "Audience object or text; alternate field names are recognized at runtime."},
+    "duration_minutes": {"type": "number", "exclusiveMinimum": 0},
+    "slide_count": {"type": "integer", "minimum": 1, "description": "Exact by default; max/up-to wording is honored. Omission enables time-derived planning."},
+    "output_contract": {"description": "Organizer-provided object/list/JSON schema; every field is mirrored into result.json."}
+  },
+  "additionalProperties": true
+}
