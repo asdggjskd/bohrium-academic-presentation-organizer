@@ -14,16 +14,14 @@ python3 run.py --case /input/case.json --out /app/output
 
 This default pass writes an early `result.json`, inventories actual inputs, extracts source text, builds a conservative extractive plan, assembles `deck.pptx`, attempts real rendering, and reports every failed check. For semantic review:
 
-1. Inspect `references/semantic-review.md`, `/app/work/presentation-organizer/source_text.json`, `case_snapshot.json`, the original materials, and `/app/output/layout_map.json`.
-2. Either copy `plan.template.json` to a full `semantic_plan.json` under `schema/plan.schema.json`, or write a `compact_patch_v1` under `schema/compact-patch.schema.json` with only reviewed slide/QA updates.
+1. Inspect `/app/work/presentation-organizer/source_text.json`, `case_snapshot.json`, the original materials, and `/app/output/layout_map.json`.
+2. Copy `plan.template.json` to `semantic_plan.json` and edit it according to `schema/plan.schema.json`.
 3. Run:
 
 ```sh
 python3 run.py --case /input/case.json --out /app/output --phase finalize \
   --plan /app/work/presentation-organizer/semantic_plan.json
 ```
-
-A compact patch requires non-empty `reviewed_slide_ids`; every modified slide must be listed. Existing slide and QA IDs merge into a fresh copy of the rule plan, while unmodified evidence, notes, timing, and contract fields remain intact. `slide_order`, if present, must contain every slide ID exactly once. Unknown IDs, duplicate updates, unreviewed edits, and malformed patches are rejected explicitly. Finalization then retains the deterministic plan and artifacts, adds a failed `agent compact patch integrity` check, and reports `incomplete`; it never certifies an unapplied patch as Agent-reviewed or silently discards the whole deliverable. Full plans remain supported for extensive restructuring.
 
 `--phase prepare` stops after producing the early result, source inventory, layout map, and plan template. `--work` can override the intermediate directory for local use. Every invocation is safe to repeat: slides are rebuilt from the original template/starting deck rather than appended to the previous output.
 
@@ -54,9 +52,13 @@ A compact patch requires non-empty `reviewed_slide_ids`; every modified slide mu
 
 ## Method and validation
 
-Audience routes in `templates/audience_routes.json` alter narrative emphasis: group meetings foreground methods/risks, defenses foreground contribution/boundaries, and reviews foreground evidence/controls. `references/semantic-review.md` defines the source-first review of primary results, claim/support hierarchy, readable notes, category-matched QA, and compact-patch integrity. Timing weights are normalized to the available main-talk seconds; appendix pages do not consume talk time.
+Audience routes in `templates/audience_routes.json` alter narrative emphasis: group meetings foreground methods/risks, defenses foreground contribution/boundaries, and reviews foreground evidence/controls. The planner promotes a core mechanism over a protocol-only summary, moves a related named control onto the primary-result page, and consolidates a same-metric relative result instead of allocating two main pages to one outcome. A released slot is filled with non-duplicative method, limitation, reproducibility, or next-step material while preserving exact page counts and stable evidence links.
 
-Evidence verification resolves each source alias and checks a contiguous quote after Unicode and whitespace normalization. It rejects wrong-page citations, ambiguous citations, unsupported scientific numbers, weak evidence phrased as proof, missing strength rationales, generic/repeated notes or QA, unregistered visual associations, invalid backup-slide references, page-limit violations, and time mismatch. Final-PDF text readback checks native titles, claims, and bullets; preservation checks compare original picture hashes and chart/table identity. These checks reduce failure modes but do not replace scientific peer review or visual inspection.
+When several sources are present, the explicit report goal anchors source selection. Methods, controls, outcomes, limitations, and prospective tests require topic-token compatibility; cross-source support requires stronger agreement than same-source support. Unrelated material is recorded as omitted rather than used to meet a fixed page target. If the remaining relevant material cannot satisfy that target, the case remains incomplete instead of presenting a cross-study mechanism or ablation chain.
+
+Titles use complete messages or metric–value phrases rather than truncated clauses or keyword strings. Supporting bullets are optional and never repeat the claim. Notes connect observation, comparison, evidence boundary, and audience implication. QA answers state a direct judgement before sourced facts and limits; mechanism answers combine design, comparison, and outcome evidence, reproducibility answers distinguish recorded metadata from actual parameter values, and generalizability answers include the source-stated prospective test when available. Timing weights are normalized to the available main-talk seconds; appendix pages do not consume talk time.
+
+Evidence verification resolves each source alias and checks a contiguous quote after Unicode and whitespace normalization. It rejects wrong-page citations, ambiguous citations, unsupported scientific numbers, weak evidence phrased as proof, missing strength rationales, notes consisting only of page wording, repeated boilerplate, generic QA, unregistered visual associations, invalid backup-slide references, page-limit violations, and time mismatch. Source-stated limitations are not automatically treated as weak evidence merely because their wording is bounded. Final-PDF text readback checks native titles, claims, and bullets; preservation checks compare original picture hashes and chart/table identity. These checks reduce failure modes but do not replace scientific peer review or visual inspection.
 
 `parse.status` describes input extraction (`ok/partial/failed`). `case_status` describes task completion (`complete/incomplete/blocked/failed`). Missing required inputs produce `blocked`; failed evidence or rendering after usable input produces `incomplete`; unexpected execution failure produces `failed`. A valid partial result is preferred to an optimistic `complete`.
 

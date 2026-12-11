@@ -15,8 +15,6 @@ def _check(checks: list[dict[str, Any]], name: str, ok: bool, detail: Any, criti
 def validate_plan(context: dict[str, Any], plan: dict[str, Any], index: dict[str, Any],
                   deck_info: dict[str, Any], export_info: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     checks: list[dict[str, Any]] = []
-    if plan.get("compact_patch_error"):
-        _check(checks, "agent compact patch integrity", False, plan["compact_patch_error"])
     flattened: list[dict[str, Any]] = []
     slides = plan.get("slides", [])
     _check(checks, "slides present", bool(slides), f"{len(slides)} slides")
@@ -56,11 +54,16 @@ def validate_plan(context: dict[str, Any], plan: dict[str, Any], index: dict[str
         missing_notes = [key for key in ("transition", "emphasis", "pause", "delivery") if not is_nonempty(notes.get(key))]
         if missing_notes:
             evidence_errors.append(f"{slide.get('id', '?')}: missing notes fields {missing_notes}")
-        note_text = canonical_text(" ".join(str(value) for value in notes.values()))
-        repeated = [text for text in [slide.get("claim", "")] + as_list(slide.get("on_slide"))
-                    if len(comparable_text(text)) > 15 and comparable_text(text) in comparable_text(note_text)]
-        if repeated:
-            evidence_errors.append(f"{slide.get('id', '?')}: notes repeat page wording")
+        note_text = canonical_text(" ".join(str(notes.get(key, "")) for key in ("transition", "emphasis", "pause", "delivery")))
+        page_texts = [canonical_text(slide.get("claim", ""))] + [canonical_text(item) for item in as_list(slide.get("on_slide"))]
+        page_texts = [text for text in page_texts if text]
+        only_page_wording = bool(page_texts) and all(
+            any(comparable_text(notes.get(key, "")) and comparable_text(notes.get(key, "")) in comparable_text(text)
+                for text in page_texts)
+            for key in ("transition", "emphasis", "pause", "delivery")
+        )
+        if only_page_wording:
+            evidence_errors.append(f"{slide.get('id', '?')}: notes contain only page wording")
     for field in ("transition", "emphasis", "delivery"):
         values = [canonical_text(slide.get("notes", {}).get(field)) for slide in slides]
         duplicates = sorted({value for value in values if len(value) > 20 and values.count(value) > 1})

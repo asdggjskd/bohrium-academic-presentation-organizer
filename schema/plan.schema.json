@@ -65,7 +65,7 @@
         "role": {"enum": ["title", "problem", "background", "method", "innovation", "result", "limitation", "next_steps", "conclusion", "evidence", "appendix"]},
         "title": {"type": "string", "minLength": 1},
         "claim": {"type": "string", "minLength": 1, "description": "Exactly one central claim; its scientific numbers must occur in the evidence quotes."},
-        "on_slide": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "Concise supporting text; avoid duplicating the claim."},
+        "on_slide": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Optional concise supporting text; do not repeat the claim."},
         "evidence_strength": {"enum": ["strong", "moderate", "weak", "speculative"]},
         "strength_basis": {"type": "string", "minLength": 1, "description": "Case-specific design, directness, replication, uncertainty, or limitation basis; a significance word alone is insufficient."},
         "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evidence"}},
