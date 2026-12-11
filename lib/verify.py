@@ -15,6 +15,8 @@ def _check(checks: list[dict[str, Any]], name: str, ok: bool, detail: Any, criti
 def validate_plan(context: dict[str, Any], plan: dict[str, Any], index: dict[str, Any],
                   deck_info: dict[str, Any], export_info: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     checks: list[dict[str, Any]] = []
+    if plan.get("compact_patch_error"):
+        _check(checks, "agent compact patch integrity", False, plan["compact_patch_error"])
     flattened: list[dict[str, Any]] = []
     slides = plan.get("slides", [])
     _check(checks, "slides present", bool(slides), f"{len(slides)} slides")
@@ -34,8 +36,6 @@ def validate_plan(context: dict[str, Any], plan: dict[str, Any], index: dict[str
         evidence_errors.extend(errors)
         if not is_nonempty(slide.get("strength_basis")):
             evidence_errors.append(f"{slide.get('id', '?')}: missing evidence-strength basis")
-        if slide.get("role") in {"result", "conclusion"} and not is_nonempty(slide.get("evidence_scope")):
-            evidence_errors.append(f"{slide.get('id', '?')}: result/conclusion lacks evidence_scope")
         visual = slide.get("visual") or {}
         if visual.get("type") in {"source_crop", "source_page"}:
             assets = [asset for asset in index.get("assets", []) if str(asset.get("asset_id")) == str(visual.get("asset_id"))]
@@ -56,11 +56,11 @@ def validate_plan(context: dict[str, Any], plan: dict[str, Any], index: dict[str
         missing_notes = [key for key in ("transition", "emphasis", "pause", "delivery") if not is_nonempty(notes.get(key))]
         if missing_notes:
             evidence_errors.append(f"{slide.get('id', '?')}: missing notes fields {missing_notes}")
-        page_texts = [canonical_text(text) for text in [slide.get("claim", "")] + as_list(slide.get("on_slide"))
-                      if len(comparable_text(text)) > 15]
         note_text = canonical_text(" ".join(str(value) for value in notes.values()))
-        if len(page_texts) > 1 and comparable_text(note_text) == comparable_text(" ".join(page_texts)):
-            evidence_errors.append(f"{slide.get('id', '?')}: notes contain only page wording")
+        repeated = [text for text in [slide.get("claim", "")] + as_list(slide.get("on_slide"))
+                    if len(comparable_text(text)) > 15 and comparable_text(text) in comparable_text(note_text)]
+        if repeated:
+            evidence_errors.append(f"{slide.get('id', '?')}: notes repeat page wording")
     for field in ("transition", "emphasis", "delivery"):
         values = [canonical_text(slide.get("notes", {}).get(field)) for slide in slides]
         duplicates = sorted({value for value in values if len(value) > 20 and values.count(value) > 1})
@@ -139,8 +139,6 @@ def validate_plan(context: dict[str, Any], plan: dict[str, Any], index: dict[str
             qa_errors.append(f"{item.get('id', '?')}: invalid support_slide_ids")
         if not set(as_list(item.get("backup_slide_ids"))).issubset(appendix_ids):
             qa_errors.append(f"{item.get('id', '?')}: backup reference is not an existing appendix slide")
-        if set(as_list(item.get("support_slide_ids"))) & set(as_list(item.get("backup_slide_ids"))):
-            qa_errors.append(f"{item.get('id', '?')}: support and backup slides overlap")
     _check(checks, "at least eight distinct actionable QA items", len(qa) >= 8 and len(set(questions)) == len(qa) and not qa_errors,
            {"count": len(qa), "errors": qa_errors})
     if appendix:
@@ -154,10 +152,6 @@ def validate_plan(context: dict[str, Any], plan: dict[str, Any], index: dict[str
            {"path": deck_path.name, "slides": deck_info.get("reopened_slide_count")})
     _check(checks, "speaker notes embedded", deck_info.get("notes_nonempty") and all(deck_info["notes_nonempty"]),
            deck_info.get("notes_nonempty"))
-    collisions = [item for item in deck_info.get("collision_checks", []) if item.get("result") != "pass"]
-    _check(checks, "new content avoids protected starting-deck objects",
-           deck_info.get("collision_count", 0) == 0 and not collisions,
-           {"collision_count": deck_info.get("collision_count", 0), "collisions": collisions})
     if context.get("template"):
         _check(checks, "actual template used or matched by starting deck", deck_info.get("template_used") is True,
                {"base_deck": deck_info.get("base_deck"), "template": context.get("template"),

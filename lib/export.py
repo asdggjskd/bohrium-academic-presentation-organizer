@@ -122,10 +122,6 @@ def export_deck(deck: Path, out: Path, work: Path, expected_pages: int, slides: 
     pdf = out / "deck.pdf"
     if pdf.exists():
         pdf.unlink()
-    # A failed rerun must never leave previews from an earlier deck looking current.
-    for old in out.iterdir():
-        if old.is_file() and re.fullmatch(r"page-\d+\.png", old.name):
-            old.unlink()
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     attempts = []
     renderer = None
@@ -157,7 +153,6 @@ def export_deck(deck: Path, out: Path, work: Path, expected_pages: int, slides: 
                    all(check.get("result") == "pass" for check in text_checks))
         return {"success": success, "renderer": renderer, "rasterizer": rasterizer, "attempts": attempts,
                 "pdf": str(pdf), "pdf_sha256": sha256_file(pdf), "pdf_page_count": info["page_count"],
-                "pptx_sha256": sha256_file(deck),
                 "pdf_fonts": info["fonts"], "previews": previews, "page_checks": page_checks, "text_checks": text_checks,
                 "detail": "PDF and nonblank PNG files were rendered from the final PPTX; native title/claim/bullet text was read back."}
     except Exception as exc:

@@ -14,6 +14,7 @@ from lib.caseio import load_case
 from lib.deck import build_deck, inspect_layouts
 from lib.export import export_deck
 from lib.evidence import verify_collection, verify_slide
+from lib.patch import merge_compact_patch
 from lib.planner import make_rule_plan, normalize_plan
 from lib.probe import probe_runtime
 from lib.sources import build_source_index, source_inventory
@@ -245,7 +246,26 @@ def execute(args: argparse.Namespace) -> int:
         plan_path = None
     if args.phase == "finalize" and plan_path is None:
         raise ValueError("finalize requires --plan or work/semantic_plan.json")
-    plan = normalize_plan(read_json(plan_path) if plan_path else rule_plan, context)
+    raw_plan = read_json(plan_path) if plan_path else rule_plan
+    patch_error = None
+    if isinstance(raw_plan, dict) and raw_plan.get("format") == "compact_patch_v1":
+        try:
+            raw_plan = merge_compact_patch(rule_plan, raw_plan)
+        except (TypeError, ValueError) as exc:
+            patch_error = f"{type(exc).__name__}: {exc}"
+            raw_plan = rule_plan
+    plan = normalize_plan(raw_plan, context)
+    if patch_error:
+        plan["planner"] = "rule_based"
+        plan["compact_patch_error"] = patch_error
+        plan.setdefault("change_log", []).append({
+            "file": "semantic_plan.json",
+            "change": "Rejected the compact patch and retained the deterministic rule plan.",
+            "reason": patch_error,
+        })
+        plan.setdefault("uncertainty", []).append(
+            "Agent semantic edits were not applied because the compact patch was invalid; the rendered deck is the deterministic fallback."
+        )
     for slide in plan.get("slides", []):
         verify_slide(slide, index)
     verify_collection(plan.get("qa", []), index)

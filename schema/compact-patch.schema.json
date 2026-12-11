@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Compact semantic patch for an existing rule plan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "reviewed_slide_ids"],
+  "properties": {
+    "format": {"const": "compact_patch_v1"},
+    "planner": {"const": "agent"},
+    "reviewed_slide_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+    "slide_updates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "section": {"enum": ["main", "appendix"]},
+          "role": {"enum": ["title", "problem", "background", "method", "innovation", "result", "limitation", "next_steps", "conclusion", "evidence", "appendix"]},
+          "title": {"type": "string", "minLength": 1},
+          "claim": {"type": "string", "minLength": 1},
+          "on_slide": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+          "evidence_strength": {"enum": ["strong", "moderate", "weak", "speculative"]},
+          "strength_basis": {"type": "string", "minLength": 1},
+          "evidence": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["source", "quote"], "properties": {"source": {"type": "string", "minLength": 1}, "quote": {"type": "string", "minLength": 4}, "line": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}, "section": {"type": "string"}, "figure": {"type": "string"}, "table": {"type": "string"}}}},
+          "selection_reason": {"type": "string", "minLength": 1},
+          "visual": {"type": "object"},
+          "notes": {"type": "object"}
+        }
+      }
+    },
+    "qa_updates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "category": {"type": "string", "minLength": 1},
+          "question": {"type": "string", "minLength": 1},
+          "answer_points": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+          "support_slide_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+          "backup_slide_ids": {"type": "array", "items": {"type": "string"}},
+          "evidence": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["source", "quote"], "properties": {"source": {"type": "string", "minLength": 1}, "quote": {"type": "string", "minLength": 4}, "line": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}, "section": {"type": "string"}, "figure": {"type": "string"}, "table": {"type": "string"}}}}
+        }
+      }
+    },
+    "slide_order": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+    "audience_update": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["group_meeting", "defense", "review", "general"]},
+        "description": {"type": "string"},
+        "prior_knowledge": {"type": "string", "minLength": 1},
+        "concerns": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "anticipated_objections": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "terminology_scope": {"type": "string", "minLength": 1},
+        "route_priority": {"type": "string"},
+        "route_background": {"type": "string"}
+      }
+    },
+    "tradeoffs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["omitted", "reason", "destination", "evidence"],
+        "properties": {
+          "omitted": {"type": "string", "minLength": 1},
+          "reason": {"type": "string", "minLength": 1},
+          "destination": {"enum": ["omitted", "appendix"]},
+          "audience_goal": {"type": "string"},
+          "time_reason": {"type": "string"},
+          "candidate_rank": {"type": "integer", "minimum": 1},
+          "evidence": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["source", "quote"], "properties": {"source": {"type": "string", "minLength": 1}, "quote": {"type": "string", "minLength": 4}, "line": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}, "section": {"type": "string"}, "figure": {"type": "string"}, "table": {"type": "string"}}}}
+        }
+      }
+    },
+    "contract_values": {"type": "object"},
+    "change_log": {"type": "array", "items": {"type": "object"}},
+    "uncertainty": {"type": "array", "items": {"type": "string"}}
+  },
+  "anyOf": [
+    {"required": ["slide_updates"]},
+    {"required": ["qa_updates"]}
+  ]
+}

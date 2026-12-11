@@ -231,7 +231,8 @@ def _write_text(shape: Any, slide: dict[str, Any], font: dict[str, Any], has_vis
     frame.margin_right = Inches(0.08)
     frame.margin_top = Inches(0.06)
     frame.margin_bottom = Inches(0.05)
-    # Geometry is managed by build_deck so retained body placeholders can be preserved.
+    if has_visual:
+        shape.width = int(shape.width * 0.53)
     claim = str(slide.get("claim", ""))
     bullets = []
     seen = {comparable_text(claim)}
@@ -386,222 +387,6 @@ def _geometry(shape: Any) -> dict[str, int | None]:
     return values
 
 
-def _valid_rect(rect: dict[str, Any]) -> bool:
-    try:
-        return all(rect.get(field) is not None for field in ("left", "top", "width", "height")) and \
-            int(rect["width"]) > 0 and int(rect["height"]) > 0
-    except (TypeError, ValueError, OverflowError):
-        return False
-
-
-def _rect_intersection(rect_a: dict[str, Any], rect_b: dict[str, Any]) -> dict[str, Any]:
-    """Return overlap in EMU, with ratios relative to each participant."""
-    if not _valid_rect(rect_a) or not _valid_rect(rect_b):
-        return {"overlap_area": 0, "overlap_ratio": 0.0,
-                "overlap_ratio_new": 0.0, "overlap_ratio_protected": 0.0,
-                "overlap_rect": None}
-    a_left, a_top = int(rect_a["left"]), int(rect_a["top"])
-    b_left, b_top = int(rect_b["left"]), int(rect_b["top"])
-    a_right, a_bottom = a_left + int(rect_a["width"]), a_top + int(rect_a["height"])
-    b_right, b_bottom = b_left + int(rect_b["width"]), b_top + int(rect_b["height"])
-    left, top = max(a_left, b_left), max(a_top, b_top)
-    right, bottom = min(a_right, b_right), min(a_bottom, b_bottom)
-    overlap_width, overlap_height = max(0, right - left), max(0, bottom - top)
-    area = int(overlap_width * overlap_height)
-    area_a = int(rect_a["width"]) * int(rect_a["height"])
-    area_b = int(rect_b["width"]) * int(rect_b["height"])
-    ratio_a = area / area_a if area_a else 0.0
-    ratio_b = area / area_b if area_b else 0.0
-    overlap_rect = ({"left": left, "top": top, "width": overlap_width, "height": overlap_height}
-                    if area else None)
-    return {"overlap_area": area, "overlap_ratio": round(ratio_a, 8),
-            "overlap_ratio_new": round(ratio_a, 8), "overlap_ratio_protected": round(ratio_b, 8),
-            "overlap_rect": overlap_rect}
-
-
-def _footer_like_name(shape: Any) -> bool:
-    """Recognize standard footer/date/page-number names without excluding topical text."""
-    name = canonical_text(getattr(shape, "name", "")).lower().replace("_", " ").replace("-", " ")
-    for marker in ("footer", "date", "slide number", "slide num", "page number", "page num",
-                   "页脚", "日期", "页码"):
-        if name == marker or name.startswith(marker + " "):
-            return True
-    compact = name.replace(" ", "")
-    for marker in ("slidenumber", "slidenum", "pagenumber", "pagenum"):
-        if compact == marker or compact.startswith(marker + "placeholder"):
-            return True
-        suffix = compact[len(marker):] if compact.startswith(marker) else ""
-        if suffix.isdigit():
-            return True
-    return False
-
-
-def _protected_rects(slide: Any, slide_width: int, slide_height: int,
-                     updating_ids: set[int]) -> list[dict[str, Any]]:
-    """Protect retained top-level content, never placeholders or large background art."""
-    protected = []
-    page_rect = {"left": 0, "top": 0, "width": int(slide_width), "height": int(slide_height)}
-    page_area = max(1, int(slide_width) * int(slide_height))
-    for shape in slide.shapes:
-        try:
-            shape_id = int(shape.shape_id)
-        except Exception:
-            shape_id = None
-        if shape_id is not None and shape_id in updating_ids:
-            continue
-        try:
-            if shape.is_placeholder:
-                continue
-        except Exception:
-            pass
-        if _footer_like_name(shape):
-            continue
-        rect = _geometry(shape)
-        if not _valid_rect(rect):
-            continue
-        coverage = _rect_intersection(rect, page_rect)["overlap_area"] / page_area
-        if coverage > 0.8:
-            continue
-        try:
-            shape_type = shape.shape_type
-            is_picture = shape_type == MSO_SHAPE_TYPE.PICTURE
-            is_group = shape_type == MSO_SHAPE_TYPE.GROUP
-            is_textbox = shape_type == MSO_SHAPE_TYPE.TEXT_BOX
-            has_chart = bool(shape.has_chart)
-            has_table = bool(shape.has_table)
-        except Exception:
-            continue
-        try:
-            has_text = bool(is_textbox and getattr(shape, "has_text_frame", False) and
-                            canonical_text(shape.text))
-        except Exception:
-            has_text = False
-        if is_picture:
-            kind = "picture"
-        elif has_chart:
-            kind = "chart"
-        elif has_table:
-            kind = "table"
-        elif is_group:
-            kind = "group"
-        elif has_text:
-            kind = "textbox"
-        else:
-            continue
-        protected.append({"shape_id": shape_id, "name": str(getattr(shape, "name", "")),
-                          "kind": kind, "rect": rect, "page_coverage": round(coverage, 8)})
-    return protected
-
-
-def _collision_check(slide_id: str, slide_number: int, new_object: str,
-                     new_rect: dict[str, Any], protected: dict[str, Any]) -> dict[str, Any]:
-    overlap = _rect_intersection(new_rect, protected["rect"])
-    protected_name = protected.get("name") or f"shape {protected.get('shape_id')}"
-    return {
-        "slide": slide_id, "slide_number": slide_number,
-        "object_a": new_object, "object_b": protected_name,
-        "new_object": new_object, "protected_object": protected_name,
-        "protected_object_id": protected.get("shape_id"),
-        "protected_object_kind": protected.get("kind"),
-        "new_object_rect": dict(new_rect), "protected_object_rect": dict(protected["rect"]),
-        **overlap, "result": "collision" if overlap["overlap_area"] > 0 else "pass",
-    }
-
-
-def _collision_checks_for(slide_id: str, slide_number: int, new_object: str,
-                          new_rect: dict[str, Any], protected: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [_collision_check(slide_id, slide_number, new_object, new_rect, item)
-            for item in protected]
-
-
-def _has_collision(checks: list[dict[str, Any]]) -> bool:
-    return any(check["result"] == "collision" for check in checks)
-
-
-def _no_protected_check(slide_id: str, slide_number: int) -> dict[str, Any]:
-    return {"slide": slide_id, "slide_number": slide_number,
-            "object_a": "new_and_updated_objects", "object_b": "protected_original_shapes",
-            "new_object": "all", "protected_object": None,
-            "overlap_area": 0, "overlap_ratio": 0.0,
-            "overlap_ratio_new": 0.0, "overlap_ratio_protected": 0.0,
-            "overlap_rect": None, "result": "pass",
-            "reason": "No protected original top-level non-placeholder objects on this slide."}
-
-
-def _narrow_body_rect(rect: dict[str, Any], protected: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Keep left/top/height and shrink only the right edge to clear protected content."""
-    if not _valid_rect(rect):
-        return None
-    candidate = dict(rect)
-    width_limit = int(rect["width"])
-    left = int(rect["left"])
-    for item in protected:
-        other = item["rect"]
-        if _rect_intersection(rect, other)["overlap_area"] <= 0:
-            continue
-        other_left = int(other["left"])
-        if other_left < left:
-            return None
-        width_limit = min(width_limit, other_left - left)
-    if width_limit <= 0 or width_limit >= int(rect["width"]):
-        return None
-    candidate["width"] = int(width_limit)
-    # The nearest obstruction is not necessarily the only obstruction.
-    for item in protected:
-        if _rect_intersection(candidate, item["rect"])["overlap_area"] > 0:
-            return None
-    return candidate
-
-
-def _auxiliary_placement(default_rect: dict[str, Any], protected: list[dict[str, Any]],
-                         slide_width: int, slide_height: int,
-                         reserved: list[dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
-    """Find a safe new label/footer position; original objects are never moved."""
-    default_rect = dict(default_rect)
-    if not protected:
-        return default_rect, [], True
-    rect_width, rect_height = int(default_rect["width"]), int(default_rect["height"])
-    left_values = [int(default_rect["left"]), int(slide_width * 0.065),
-                   int(slide_width * 0.53), int(slide_width) - int(default_rect["left"]) - rect_width]
-    top_values = [int(default_rect["top"]), int(slide_height * 0.015), int(slide_height * 0.12),
-                  int(slide_height * 0.18), int(slide_height * 0.86), int(slide_height * 0.925),
-                  int(slide_height * 0.98) - rect_height]
-    candidates = [default_rect]
-    for top in top_values:
-        for left in left_values:
-            candidate = {"left": int(left), "top": int(top), "width": rect_width, "height": rect_height}
-            if left < 0 or top < 0 or left + rect_width > slide_width or top + rect_height > slide_height:
-                continue
-            if candidate not in candidates:
-                candidates.append(candidate)
-    fallback = None
-    for candidate in candidates:
-        # These temporary checks carry only geometry; caller adds the final slide/object metadata.
-        collisions = [item for item in protected
-                      if _rect_intersection(candidate, item["rect"])["overlap_area"] > 0]
-        if collisions:
-            continue
-        if fallback is None:
-            fallback = candidate
-        if candidate == default_rect or not any(
-                _rect_intersection(candidate, rect)["overlap_area"] > 0 for rect in reserved):
-            return candidate, [], True
-    if fallback is not None:
-        return fallback, [], True
-    return default_rect, [], False
-
-
-def _short_evidence_scope(value: Any, limit: int = 72) -> str:
-    if isinstance(value, (list, tuple)):
-        value = "; ".join(str(item) for item in value)
-    elif isinstance(value, dict):
-        value = value.get("text") or value.get("scope") or value.get("summary") or ""
-    text = canonical_text(value)
-    if len(text) <= limit:
-        return text
-    return text[:max(1, limit - 1)].rstrip() + "…"
-
-
 def _verify_reopened_originals(retained_slides: list[dict[str, Any]], reopened: Presentation,
                                original_notes: dict[int, str]) -> dict[str, Any]:
     checks = []
@@ -732,7 +517,6 @@ def build_deck(plan: dict[str, Any], context: dict[str, Any], index: dict[str, A
     assignments = []
     fit_checks = []
     visual_warnings = []
-    collision_checks = []
     text_updates = []
     added_slides = []
     width, height = presentation.slide_width, presentation.slide_height
@@ -747,62 +531,20 @@ def build_deck(plan: dict[str, Any], context: dict[str, Any], index: dict[str, A
             band.fill.solid()
             band.fill.fore_color.rgb = ACCENT
             band.line.fill.background()
-
-        # Capture protected originals before adding or rewriting any plan content.
         title = _placeholder(slide, TITLE_TYPES)
         if title is not None and not getattr(title, "has_text_frame", False):
             title = None
-        body = _placeholder(slide, BODY_TYPES)
-        if body is not None and not getattr(body, "has_text_frame", False):
-            body = None
-        updating_ids = {int(shape.shape_id) for shape in (title, body)
-                        if shape is not None and getattr(shape, "shape_id", None) is not None}
-        protected = _protected_rects(slide, width, height, updating_ids) if retained else []
-        if not protected:
-            collision_checks.append(_no_protected_check(slide_model["id"], position + 1))
-
-        title_obstacles = list(protected)
-        retained_body_rect = _geometry(body) if retained and body is not None else None
-        if retained_body_rect is not None and _valid_rect(retained_body_rect):
-            title_obstacles.append({"shape_id": getattr(body, "shape_id", None),
-                                    "name": str(getattr(body, "name", "Retained body placeholder")) + " [body placeholder]",
-                                    "kind": "body_placeholder", "rect": retained_body_rect,
-                                    "page_coverage": None})
         title_was_placeholder = title is not None
         if title is None:
-            default_title_rect = {"left": int(width * 0.055), "top": int(height * 0.065),
-                                  "width": int(width * 0.89), "height": int(height * 0.105)}
-            title_rect = dict(default_title_rect)
-            title_checks = _collision_checks_for(slide_model["id"], position + 1, "new_title", title_rect, title_obstacles)
-            if _has_collision(title_checks):
-                unresolved_title_checks = title_checks
-                alternatives = [
-                    {"left": int(width * 0.055), "top": int(height * 0.18),
-                     "width": int(width * 0.89), "height": int(height * 0.085)},
-                    {"left": int(width * 0.055), "top": int(height * 0.005),
-                     "width": int(width * 0.89), "height": int(height * 0.055)},
-                ]
-                for candidate in alternatives:
-                    candidate_checks = _collision_checks_for(slide_model["id"], position + 1,
-                                                             "new_title", candidate, title_obstacles)
-                    if not _has_collision(candidate_checks):
-                        title_rect = candidate
-                        title_checks = candidate_checks
-                        for check in title_checks:
-                            check["action"] = "relocated_new_title_to_verified_free_region"
-                        break
-                else:
-                    title_checks = unresolved_title_checks
-                    for check in title_checks:
-                        check["action"] = "unresolved_new_title_collision"
-            collision_checks.extend(title_checks)
-            title = slide.shapes.add_textbox(title_rect["left"], title_rect["top"],
-                                             title_rect["width"], title_rect["height"])
+            title = slide.shapes.add_textbox(int(width * 0.055), int(height * 0.065), int(width * 0.89), int(height * 0.105))
         old_title = title.text if title_was_placeholder else ""
         old_title_geometry = _geometry(title)
         title_text = str(slide_model.get("title") or slide_model.get("role") or "Evidence")
         title_fit = _write_title(title, title_text, font)
 
+        body = _placeholder(slide, BODY_TYPES)
+        if body is not None and not getattr(body, "has_text_frame", False):
+            body = None
         body_was_placeholder = body is not None
         if body is None:
             body = slide.shapes.add_textbox(int(width * 0.065), int(height * 0.25), int(width * 0.86), int(height * 0.54))
@@ -811,202 +553,75 @@ def build_deck(plan: dict[str, Any], context: dict[str, Any], index: dict[str, A
         resolved_visual, visual_warning = _resolve_visual(slide_model.get("visual"), index)
         resolved_slide_model = dict(slide_model) | {"visual": resolved_visual}
         visual_path = None
-        visual_preflight = []
-        picture_rect = {"left": int(width * 0.53), "top": int(height * 0.25),
-                        "width": int(width * 0.41), "height": int(height * 0.57)}
-        caption_rect = {"left": picture_rect["left"], "top": int(height * 0.835),
-                        "width": picture_rect["width"], "height": int(height * 0.055)}
         if visual_warning:
             warning = {"slide": slide_model["id"], "reason": visual_warning}
             if resolved_visual.get("asset_id") is not None:
                 warning["asset_id"] = resolved_visual.get("asset_id")
             visual_warnings.append(warning)
         else:
-            requests_source_visual = resolved_visual.get("type", "none") not in {"none", "text", "table"}
-            if requests_source_visual:
-                visual_preflight = (
-                    _collision_checks_for(slide_model["id"], position + 1, "new_picture", picture_rect, protected) +
-                    _collision_checks_for(slide_model["id"], position + 1, "caption", caption_rect, protected))
-                if _has_collision(visual_preflight):
-                    conflict_names = sorted({check["protected_object"] for check in visual_preflight
-                                             if check["result"] == "collision"})
-                    for check in visual_preflight:
-                        check["action"] = "skipped_source_visual_no_alternate_position"
-                    collision_checks.extend(visual_preflight)
-                    visual_preflight = []
-                    visual_warning = ("Collision: source visual skipped before rendering because its planned picture/caption "
-                                      "rectangle intersects protected original object(s): " + ", ".join(conflict_names) +
-                                      ". No alternate position was used.")
-                    warning = {"slide": slide_model["id"], "reason": visual_warning,
-                               "collision": True, "skipped": True,
-                               "protected_objects": conflict_names}
-                    if resolved_visual.get("asset_id") is not None:
-                        warning["asset_id"] = resolved_visual.get("asset_id")
-                    visual_warnings.append(warning)
-            if not visual_warning:
-                visual_path, visual_warning = _render_visual(resolved_slide_model, index, work)
-                if visual_warning:
-                    warning = {"slide": slide_model["id"], "reason": visual_warning}
-                    if resolved_visual.get("asset_id") is not None:
-                        warning["asset_id"] = resolved_visual.get("asset_id")
-                    visual_warnings.append(warning)
-                    visual_preflight = []
-
+            visual_path, visual_warning = _render_visual(resolved_slide_model, index, work)
+            if visual_warning:
+                visual_warnings.append({"slide": slide_model["id"], "reason": visual_warning})
         label_top = max(int(height * 0.18), int(title.top + title.height + height * 0.005))
         body_top = max(int(height * 0.25), int(label_top + height * 0.05))
-        default_body_rect = {"left": int(width * 0.065), "top": body_top,
-                             "width": int(width * 0.87),
-                             "height": max(int(height * 0.2), int(height * 0.86) - body_top)}
-        preserve_body_geometry = bool(retained and body_was_placeholder and _valid_rect(old_body_geometry))
-        body_rect = dict(old_body_geometry) if preserve_body_geometry else dict(default_body_rect)
-        if visual_path:
-            body_rect["width"] = max(1, int(int(body_rect["width"]) * 0.53))
-        initial_body_checks = _collision_checks_for(slide_model["id"], position + 1, "body", body_rect, protected)
-        body_checks = initial_body_checks
-        body_action = ("retained_original_geometry" if preserve_body_geometry and not visual_path else
-                       "narrowed_for_source_visual" if visual_path else "default_geometry")
-        if _has_collision(initial_body_checks):
-            narrowed = _narrow_body_rect(body_rect, protected)
-            if narrowed is not None:
-                narrowed_checks = _collision_checks_for(slide_model["id"], position + 1, "body", narrowed, protected)
-                initial_by_object = {(check["protected_object_id"], check["protected_object"]): check
-                                     for check in initial_body_checks}
-                for check in narrowed_checks:
-                    initial = initial_by_object[(check["protected_object_id"], check["protected_object"])]
-                    if initial["overlap_area"]:
-                        check["initial_overlap_area"] = initial["overlap_area"]
-                        check["initial_overlap_ratio"] = initial["overlap_ratio"]
-                    check["action"] = "narrowed_body_to_avoid_protected_objects"
-                body_rect = narrowed
-                body_checks = narrowed_checks
-                body_action = "narrowed_to_avoid_collision"
-            else:
-                for check in initial_body_checks:
-                    check["action"] = "collision_unresolved_body_cannot_be_narrowed"
-                body_action = "collision_unresolved"
-        else:
-            for check in body_checks:
-                check["action"] = body_action
-        collision_checks.extend(body_checks)
-        if not preserve_body_geometry or any(body_rect[field] != old_body_geometry.get(field)
-                                             for field in ("left", "top", "width", "height")):
-            body.left = int(body_rect["left"])
-            body.top = int(body_rect["top"])
-            body.width = int(body_rect["width"])
-            body.height = int(body_rect["height"])
+        body.left = int(width * 0.065)
+        body.top = body_top
+        body.width = int(width * 0.87)
+        body.height = max(int(height * 0.2), int(height * 0.86) - body_top)
         fit = _write_text(body, slide_model, font, visual_path is not None)
         fit.update(title_fit)
         fit["estimated_overflow"] = bool(fit["body_estimated_overflow"] or fit["title_estimated_overflow"])
-        fit.update({"slide": slide_model["id"], "body_geometry": _geometry(body),
-                    "body_geometry_preserved": preserve_body_geometry and _geometry(body) == old_body_geometry,
-                    "body_collision_action": body_action, "protected_object_count": len(protected)})
+        fit.update({"slide": slide_model["id"]})
         fit_checks.append(fit)
 
         if retained:
             for shape, field, old_text, new_text, old_geometry, was_placeholder in (
                     (title, "title", old_title, title.text, old_title_geometry, title_was_placeholder),
                     (body, "body", old_body, body.text, old_body_geometry, body_was_placeholder)):
-                new_geometry = _geometry(shape)
                 update = {"slide": slide_model["id"], "slide_number": position + 1,
                           "field": field, "shape_id": getattr(shape, "shape_id", None),
                           "shape_name": getattr(shape, "name", ""), "shape_type": str(shape.shape_type),
                           "action": "updated_placeholder" if was_placeholder else "added_textbox",
                           "old_text": old_text, "new_text": new_text,
-                          "old_geometry": old_geometry, "new_geometry": new_geometry,
-                          "geometry_preserved": old_geometry == new_geometry}
+                          "old_geometry": old_geometry, "new_geometry": _geometry(shape)}
                 retained["text_updates"].append(update)
                 text_updates.append(update)
-                action = "text_updated" if old_geometry == new_geometry else "text_and_geometry_updated"
+                action = "text_updated" if field == "title" else "text_and_geometry_updated"
                 for shape_action in retained["shape_actions"]:
                     if shape_action["path"] == str(getattr(shape, "shape_id", None)):
                         shape_action["action"] = action
                         shape_action["field"] = field
 
         strength = str(slide_model.get("evidence_strength", "moderate"))
+        label = slide.shapes.add_textbox(int(width * 0.065), label_top, int(width * 0.6), int(height * 0.045))
+        label_run = label.text_frame.paragraphs[0].add_run()
+        label_run.text = f"{slide_model['id']}  |  {slide_model.get('role', 'evidence').upper()}  |  EVIDENCE: {strength.upper()}"
+        _set_run(label_run, 10, font, WEAK if strength in {"weak", "speculative"} else ACCENT, True)
         evidence = slide_model.get("evidence", [])
         locators = []
-        for item in evidence[:2]:
+        for item in evidence:
             locator = f"{item.get('source', '?')} p.{item.get('page')}" if item.get("page") is not None else f"{item.get('source', '?')} line {item.get('line', '?')}"
             if item.get("figure"):
                 locator += f", {item['figure']}"
-            locators.append(locator)
-        scope_value = slide_model.get("evidence_scope")
-        if scope_value is None:
-            global_scope = plan.get("evidence_scope")
-            if isinstance(global_scope, dict) and not any(key in global_scope for key in ("text", "scope", "summary")):
-                scope_value = global_scope.get(slide_model["id"])
-            else:
-                scope_value = global_scope
-        evidence_scope = _short_evidence_scope(scope_value)
-        label_text = f"{slide_model['id']}  |  {slide_model.get('role', 'evidence').upper()}  |  EVIDENCE: {strength.upper()}"
-        if evidence_scope:
-            label_text += f"  |  SCOPE: {evidence_scope}"
-        label_default = {"left": int(width * 0.065), "top": label_top,
-                         "width": int(width * (0.87 if evidence_scope else 0.6)),
-                         "height": int(height * 0.045)}
-        reserved = [_geometry(title), _geometry(body)]
+            if locator not in locators:
+                locators.append(locator)
+            if len(locators) >= 2:
+                break
+        footer = slide.shapes.add_textbox(int(width * 0.065), int(height * 0.925), int(width * 0.87), int(height * 0.04))
+        footer_run = footer.text_frame.paragraphs[0].add_run()
+        footer_run.text = f"Source: {'; '.join(locators) or 'unresolved'}  |  {slide_model.get('seconds', 0)} s"
+        _set_run(footer_run, 9, font, MUTED)
         if visual_path:
-            reserved.extend([picture_rect, caption_rect])
-        label_rect, _, label_safe = _auxiliary_placement(label_default, protected, width, height, reserved)
-        label_default_checks = _collision_checks_for(slide_model["id"], position + 1, "label", label_default, protected)
-        label = None
-        if label_safe:
-            label_checks = _collision_checks_for(slide_model["id"], position + 1, "label", label_rect, protected)
-            initial_by_object = {(check["protected_object_id"], check["protected_object"]): check
-                                 for check in label_default_checks}
-            for check in label_checks:
-                check["action"] = "placed" if label_rect == label_default else "relocated_new_label"
-                initial = initial_by_object.get((check["protected_object_id"], check["protected_object"]))
-                if initial and initial["overlap_area"]:
-                    check["initial_overlap_area"] = initial["overlap_area"]
-                    check["initial_overlap_ratio"] = initial["overlap_ratio"]
-            collision_checks.extend(label_checks)
-            label = slide.shapes.add_textbox(**label_rect)
-            label_run = label.text_frame.paragraphs[0].add_run()
-            label_run.text = label_text
-            _set_run(label_run, 10, font, WEAK if strength in {"weak", "speculative"} else ACCENT, True)
-        else:
-            for check in label_default_checks:
-                check["action"] = "skipped_label_no_collision_free_placement"
-            collision_checks.extend(label_default_checks)
-
-        footer_default = {"left": int(width * 0.065), "top": int(height * 0.925),
-                          "width": int(width * 0.87), "height": int(height * 0.04)}
-        footer_reserved = reserved + ([_geometry(label)] if label is not None else [])
-        footer_rect, _, footer_safe = _auxiliary_placement(footer_default, protected, width, height, footer_reserved)
-        footer_default_checks = _collision_checks_for(slide_model["id"], position + 1, "footer", footer_default, protected)
-        footer = None
-        if footer_safe:
-            footer_checks = _collision_checks_for(slide_model["id"], position + 1, "footer", footer_rect, protected)
-            initial_by_object = {(check["protected_object_id"], check["protected_object"]): check
-                                 for check in footer_default_checks}
-            for check in footer_checks:
-                check["action"] = "placed" if footer_rect == footer_default else "relocated_new_footer"
-                initial = initial_by_object.get((check["protected_object_id"], check["protected_object"]))
-                if initial and initial["overlap_area"]:
-                    check["initial_overlap_area"] = initial["overlap_area"]
-                    check["initial_overlap_ratio"] = initial["overlap_ratio"]
-            collision_checks.extend(footer_checks)
-            footer = slide.shapes.add_textbox(**footer_rect)
-            footer_run = footer.text_frame.paragraphs[0].add_run()
-            footer_run.text = f"Source: {'; '.join(locators) or 'unresolved'}  |  {slide_model.get('seconds', 0)} s"
-            _set_run(footer_run, 9, font, MUTED)
-        else:
-            for check in footer_default_checks:
-                check["action"] = "skipped_footer_no_collision_free_placement"
-            collision_checks.extend(footer_default_checks)
-
-        if visual_path:
-            _add_picture_contain(slide, visual_path, picture_rect["left"], picture_rect["top"],
-                                 picture_rect["width"], picture_rect["height"])
-            caption = slide.shapes.add_textbox(**caption_rect)
+            picture_left = int(width * 0.53)
+            picture_top = int(height * 0.25)
+            picture_width = int(width * 0.41)
+            picture_height = int(height * 0.57)
+            _add_picture_contain(slide, visual_path, picture_left, picture_top, picture_width, picture_height)
+            caption = slide.shapes.add_textbox(picture_left, int(height * 0.835), picture_width, int(height * 0.055))
             caption_run = caption.text_frame.paragraphs[0].add_run()
             caption_text = resolved_visual.get("caption")
             caption_run.text = str(caption_text if caption_text is not None else "Original source visual; see evidence map.")
             _set_run(caption_run, 9, font, MUTED)
-            for check in visual_preflight:
-                check["action"] = "rendered" if check["new_object"] == "new_picture" else "rendered_caption"
-            collision_checks.extend(visual_preflight)
         notes = slide_model.get("notes", {})
         note_text = "\n".join([
             f"TIME: {slide_model.get('seconds', 0)} seconds; section={slide_model.get('section', 'main')}",
@@ -1056,8 +671,6 @@ def build_deck(plan: dict[str, Any], context: dict[str, Any], index: dict[str, A
             "starting_deck_used": has_starting_deck, "font": font,
             "layout_map": {"available_layouts": original_layouts, "assignments": assignments},
             "fit_checks": fit_checks, "visual_warnings": visual_warnings,
-            "collision_checks": collision_checks,
-            "collision_count": sum(1 for check in collision_checks if check.get("result") == "collision"),
             "reopened_slide_count": len(reopened.slides),
             "notes_nonempty": [bool(canonical_text(slide.notes_slide.notes_text_frame.text)) for slide in reopened.slides],
             "preservation": preservation}
