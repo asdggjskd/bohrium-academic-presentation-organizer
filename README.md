@@ -9,21 +9,22 @@ The main contribution is an auditable chain from audience/time constraints to sl
 ## Invocation
 
 ```sh
-python3 run.py --case /input/case.json --out /app/output
+python3 run.py --case /input/case.json --out /app/output --phase prepare
 ```
 
-This default pass writes an early `result.json`, inventories actual inputs, extracts source text, builds a conservative extractive plan, assembles `deck.pptx`, attempts real rendering, and reports every failed check. For semantic review:
+The normal path is **prepare → semantic review → one finalize**. Preparation writes an honest early `result.json`, inventories actual inputs, extracts source text, builds a conservative extractive plan, and creates a compact `review_packet.json`; it deliberately does not render a preliminary deck.
 
-1. Inspect `/app/work/presentation-organizer/source_text.json`, `case_snapshot.json`, the original materials, and `/app/output/layout_map.json`.
-2. Copy `plan.template.json` to `semantic_plan.json` and edit it according to `schema/plan.schema.json`.
-3. Run:
+1. Inspect `review_packet.json`, `/app/work/presentation-organizer/source_text.json`, `case_snapshot.json`, the original materials, and `/app/output/layout_map.json`. The packet indexes current pages, evidence candidates, and registered visual assets without duplicating long notes or tradeoff prose.
+2. Follow `references/semantic-review.md`: write `narrative_review.md` with the problem → mechanism → primary result/control → limitation → conclusion chain and exact locators. `examples/narrative_review.md` illustrates the format using explicitly synthetic material. The record is retained for audit but is not a completion gate.
+3. Copy `plan.template.json` to `semantic_plan.json`, make targeted edits by existing page/QA ID according to `schema/plan.schema.json`, and set `planner=agent` only after actual review.
+4. Run:
 
 ```sh
 python3 run.py --case /input/case.json --out /app/output --phase finalize \
   --plan /app/work/presentation-organizer/semantic_plan.json
 ```
 
-`--phase prepare` stops after producing the early result, source inventory, layout map, and plan template. `--work` can override the intermediate directory for local use. Every invocation is safe to repeat: slides are rebuilt from the original template/starting deck rather than appended to the previous output.
+The default `auto` phase remains a one-command fallback that builds and renders the deterministic plan. `--work` can override the intermediate directory for local use. Every invocation is safe to repeat: slides are rebuilt from the original template/starting deck rather than appended to the previous output.
 
 ## Input behavior
 
@@ -48,17 +49,15 @@ python3 run.py --case /input/case.json --out /app/output --phase finalize \
 | `layout_map.json`, `render_report.json` | Template inheritance, real export/page checks, and final-PDF title/claim/bullet readback |
 | `preservation_report.json` | Starting-deck shape actions, original visual preservation, appended notes, and explicit removals |
 | `probe.json`, `source_inventory.json` | Actual runtime libraries, commands, fonts, source hashes, and captioned visual assets |
+| `review_packet.json` | Compact pre-review index of constraints, current pages, evidence candidates, and visual assets |
+| `narrative_review.md` | Agent-supplied source-to-narrative chain when provided; retained without acting as a completion gate |
 | `result.json` | Dynamic contract fields, `case_id`, separated states, artifacts, evidence, uncertainty, verification, and changes |
 
 ## Method and validation
 
-Audience routes in `templates/audience_routes.json` alter narrative emphasis: group meetings foreground methods/risks, defenses foreground contribution/boundaries, and reviews foreground evidence/controls. The planner promotes a core mechanism over a protocol-only summary, moves a related named control onto the primary-result page, and consolidates a same-metric relative result instead of allocating two main pages to one outcome. A released slot is filled with non-duplicative method, limitation, reproducibility, or next-step material while preserving exact page counts and stable evidence links.
+Audience routes in `templates/audience_routes.json` alter narrative emphasis: group meetings foreground methods/risks, defenses foreground contribution/boundaries, and reviews foreground evidence/controls. Timing weights are normalized to the available main-talk seconds; appendix pages do not consume talk time. The review packet and narrative-review checklist keep scientific selection with the Agent rather than adding automatic cross-source grouping or result-merging rules. Prepare-first execution avoids a second full Office render and leaves more of the case budget for source reading, page revision, and final-image inspection.
 
-When several sources are present, the explicit report goal anchors source selection. Methods, controls, outcomes, limitations, and prospective tests require topic-token compatibility; cross-source support requires stronger agreement than same-source support. Unrelated material is recorded as omitted rather than used to meet a fixed page target. If the remaining relevant material cannot satisfy that target, the case remains incomplete instead of presenting a cross-study mechanism or ablation chain.
-
-Titles use complete messages or metric–value phrases rather than truncated clauses or keyword strings. Supporting bullets are optional and never repeat the claim. Notes connect observation, comparison, evidence boundary, and audience implication. QA answers state a direct judgement before sourced facts and limits; mechanism answers combine design, comparison, and outcome evidence, reproducibility answers distinguish recorded metadata from actual parameter values, and generalizability answers include the source-stated prospective test when available. Timing weights are normalized to the available main-talk seconds; appendix pages do not consume talk time.
-
-Evidence verification resolves each source alias and checks a contiguous quote after Unicode and whitespace normalization. It rejects wrong-page citations, ambiguous citations, unsupported scientific numbers, weak evidence phrased as proof, missing strength rationales, notes consisting only of page wording, repeated boilerplate, generic QA, unregistered visual associations, invalid backup-slide references, page-limit violations, and time mismatch. Source-stated limitations are not automatically treated as weak evidence merely because their wording is bounded. Final-PDF text readback checks native titles, claims, and bullets; preservation checks compare original picture hashes and chart/table identity. These checks reduce failure modes but do not replace scientific peer review or visual inspection.
+Evidence verification resolves each source alias and checks a contiguous quote after Unicode and whitespace normalization. It rejects wrong-page citations, ambiguous citations, unsupported scientific numbers, weak evidence phrased as proof, missing strength rationales, generic/repeated notes or QA, unregistered visual associations, invalid backup-slide references, page-limit violations, and time mismatch. Final-PDF text readback checks native titles, claims, and bullets; preservation checks compare original picture hashes and chart/table identity. These checks reduce failure modes but do not replace scientific peer review or visual inspection.
 
 `parse.status` describes input extraction (`ok/partial/failed`). `case_status` describes task completion (`complete/incomplete/blocked/failed`). Missing required inputs produce `blocked`; failed evidence or rendering after usable input produces `incomplete`; unexpected execution failure produces `failed`. A valid partial result is preferred to an optimistic `complete`.
 

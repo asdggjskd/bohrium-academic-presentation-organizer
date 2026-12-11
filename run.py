@@ -16,6 +16,7 @@ from lib.export import export_deck
 from lib.evidence import verify_collection, verify_slide
 from lib.planner import make_rule_plan, normalize_plan
 from lib.probe import probe_runtime
+from lib.review import make_review_packet
 from lib.sources import build_source_index, source_inventory
 from lib.util import atomic_write_json, atomic_write_text, is_nonempty, read_json, sha256_file, utc_now
 from lib.verify import _expected_types, contract_checks, mirror_contract_value, validate_plan
@@ -99,7 +100,9 @@ def _final_result(context: dict[str, Any], plan: dict[str, Any], index: dict[str
     artifacts = ["deck.pptx"] + (["deck.pdf"] if export_info.get("pdf") else []) + list(export_info.get("previews", []))
     artifacts += ["audience.json", "outline.json", "pages.json", "timing.json", "evidence_map.json", "qa.json",
                   "tradeoffs.md", "tradeoffs.json", "notes.md", "layout_map.json", "source_inventory.json", "render_report.json",
-                  "preservation_report.json", "change_log.json", "uncertainty.json"]
+                  "preservation_report.json", "change_log.json", "uncertainty.json", "review_packet.json"]
+    if (out / "narrative_review.md").is_file():
+        artifacts.append("narrative_review.md")
     existing_exports = [name for name in artifacts if (out / name).is_file()]
     preliminary_status = "blocked" if missing and context.get("missing_information") else "incomplete"
     if not context.get("missing_information") and all(check.get("result") != "fail" for check in checks):
@@ -234,6 +237,9 @@ def execute(args: argparse.Namespace) -> int:
     atomic_write_json(work / "plan.template.json", rule_plan)
     atomic_write_json(work / "case_snapshot.json", {"case_id": context.get("case_id"), "constraints": context["constraints"],
                                                     "output_contract": context.get("output_contract"), "sources": source_inventory(index)})
+    review_packet = make_review_packet(context, index, rule_plan)
+    atomic_write_json(work / "review_packet.json", review_packet)
+    atomic_write_json(out / "review_packet.json", review_packet)
     if args.phase == "prepare":
         _write_early_result(context, out, "Preparation complete; agent semantic planning and finalization remain.")
         return 0
@@ -246,6 +252,14 @@ def execute(args: argparse.Namespace) -> int:
     if args.phase == "finalize" and plan_path is None:
         raise ValueError("finalize requires --plan or work/semantic_plan.json")
     plan = normalize_plan(read_json(plan_path) if plan_path else rule_plan, context)
+    narrative_review = work / "narrative_review.md"
+    if narrative_review.is_file():
+        atomic_write_text(out / "narrative_review.md", narrative_review.read_text(encoding="utf-8"))
+        if not any(item.get("file") == "narrative_review.md" for item in plan.get("change_log", [])):
+            plan.setdefault("change_log", []).append({
+                "file": "narrative_review.md", "change": "Retained the supplied source-to-narrative review record.",
+                "reason": "Make the semantic planning basis inspectable; file presence alone is not a quality gate.",
+            })
     for slide in plan.get("slides", []):
         verify_slide(slide, index)
     verify_collection(plan.get("qa", []), index)
