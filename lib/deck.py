@@ -599,17 +599,11 @@ def build_deck(plan: dict[str, Any], context: dict[str, Any], index: dict[str, A
         _set_run(label_run, 10, font, WEAK if strength in {"weak", "speculative"} else ACCENT, True)
         evidence = slide_model.get("evidence", [])
         locators = []
-        for item in evidence:
-            if item.get("line") is not None:
-                locator = f"{item.get('source', '?')} line {item.get('line')}"
-            else:
-                locator = f"{item.get('source', '?')} p.{item.get('page')}"
+        for item in evidence[:2]:
+            locator = f"{item.get('source', '?')} p.{item.get('page')}" if item.get("page") is not None else f"{item.get('source', '?')} line {item.get('line', '?')}"
             if item.get("figure"):
                 locator += f", {item['figure']}"
-            if locator not in locators:
-                locators.append(locator)
-            if len(locators) >= 3:
-                break
+            locators.append(locator)
         footer = slide.shapes.add_textbox(int(width * 0.065), int(height * 0.925), int(width * 0.87), int(height * 0.04))
         footer_run = footer.text_frame.paragraphs[0].add_run()
         footer_run.text = f"Source: {'; '.join(locators) or 'unresolved'}  |  {slide_model.get('seconds', 0)} s"

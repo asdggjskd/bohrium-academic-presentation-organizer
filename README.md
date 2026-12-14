@@ -15,7 +15,7 @@ python3 run.py --case /input/case.json --out /app/output
 This default pass writes an early `result.json`, inventories actual inputs, extracts source text, builds a conservative extractive plan, assembles `deck.pptx`, attempts real rendering, and reports every failed check. For semantic review:
 
 1. Inspect `/app/work/presentation-organizer/source_text.json`, `case_snapshot.json`, the original materials, and `/app/output/layout_map.json`.
-2. Copy `plan.template.json` to `semantic_plan.json` and edit it according to `schema/plan.schema.json`.
+2. Copy `plan.template.json` to `semantic_plan.json` and edit it according to `schema/plan.schema.json`. Review the main evidence spine—problem, mechanism, primary result with its own comparator, limitations, and conclusion—before revising individual pages. Keep controls distinct from outcomes and do not combine unrelated studies into one causal chain.
 3. Run:
 
 ```sh
@@ -52,9 +52,9 @@ python3 run.py --case /input/case.json --out /app/output --phase finalize \
 
 ## Method and validation
 
-Audience routes in `templates/audience_routes.json` alter narrative emphasis: group meetings foreground methods/risks, defenses foreground contribution/boundaries, and reviews foreground evidence/controls. Timing weights are normalized to the available main-talk seconds; appendix pages do not consume talk time. Supporting bullets are optional when no related fact adds information; notes may repeat a result for emphasis, but all four fields must not consist solely of page wording.
+Audience routes in `templates/audience_routes.json` alter narrative emphasis: group meetings foreground methods/risks, defenses foreground contribution/boundaries, and reviews foreground evidence/controls. Timing weights are normalized to the available main-talk seconds; appendix pages do not consume talk time. Agent review should preserve each result's named comparator, absolute values, relative change, conditions, and limitation when supplied by the same source. Speaker notes should be readable sentences that add delivery value, and every QA answer should address the question directly before citing its support.
 
-Evidence verification resolves each source alias and checks a contiguous quote after Unicode and whitespace normalization. It rejects wrong-page citations, ambiguous citations, unsupported scientific numbers, weak evidence phrased as proof, missing strength rationales, notes consisting only of page wording, repeated boilerplate, generic QA, unregistered visual associations, invalid backup-slide references, page-limit violations, and time mismatch. Final-PDF text readback checks native titles, claims, and bullets; preservation checks compare original picture hashes and chart/table identity. These checks reduce failure modes but do not replace scientific peer review or visual inspection.
+Evidence verification resolves each source alias and checks a contiguous quote after Unicode and whitespace normalization. It rejects wrong-page citations, ambiguous citations, unsupported scientific numbers, weak evidence phrased as proof, missing strength rationales, generic/repeated notes or QA, unregistered visual associations, invalid backup-slide references, page-limit violations, and time mismatch. Final-PDF text readback checks native titles, claims, and bullets; preservation checks compare original picture hashes and chart/table identity. These checks reduce failure modes but do not replace scientific peer review or visual inspection.
 
 `parse.status` describes input extraction (`ok/partial/failed`). `case_status` describes task completion (`complete/incomplete/blocked/failed`). Missing required inputs produce `blocked`; failed evidence or rendering after usable input produces `incomplete`; unexpected execution failure produces `failed`. A valid partial result is preferred to an optimistic `complete`.
 
