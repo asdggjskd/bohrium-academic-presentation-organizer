@@ -6,7 +6,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .narrative import speaker_notes as _narrative_speaker_notes
 from .sources import iter_blocks
 from .util import as_list, canonical_text, comparable_text, read_json
 
@@ -40,10 +39,10 @@ DESIGN_PATTERN = re.compile(
 NUMBER_PATTERN = re.compile(r"(?<![A-Za-z_])[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?%?")
 LABEL_PATTERN = re.compile(r"\b(Figure|Fig\.?|Table)\s*(\d+(?:\.\d+)*)([A-Za-z]?)\b", re.I)
 NEGATED_REPLICATION_PATTERN = re.compile(
-    r"\b(?:not|never|no|without|failed to|did not|does not|has not|have not|lacks?)\s+"
-    r"(?:[A-Za-z-]+\s+){0,3}replicat(?:ed|ion)\b|"
-    r"\breplicat(?:ed|ion)\b\s+(?:[A-Za-z-]+\s+){0,2}(?:not|never|failed|absent|unavailable)\b|"
-    r"未(?:能|经)?重复验证|没有重复验证|复现失败", re.I)
+    r"\b(?:not|never|no|without|failed(?:\s+to)?|unsuccessful|discordant|did not|does not|has not|have not|lacks?|lacked|missing)\s+"
+    r"(?:[A-Za-z,-]+\s+){0,6}replicat(?:ed|ions?)\b|"
+    r"\breplicat(?:ed|ions?)\b\s+(?:[A-Za-z,-]+\s+){0,4}(?:not|never|failed|failure|absent|unavailable|unsuccessful|discordant)\b|"
+    r"\bnon-replicat(?:ed|ions?)\b|未(?:能|经)?重复验证|没有重复验证|复现失败", re.I)
 HEDGE_PATTERN = re.compile(
     r"\bpreliminary\b|\blimited\b|\bmay\b|\bmight\b|\bsuggest(?:s|ed|ive)?\b|"
     r"\bpossible\b|\buncertain\b|\bonly (?:the|this|one|a|an)\b|\bone workload\b|\bsingle (?:study|experiment|site|dataset)\b|"
@@ -560,7 +559,24 @@ def _audience_profile(constraints: dict[str, Any]) -> dict[str, Any]:
 
 
 def _speaker_notes(slide: dict[str, Any], next_slide: dict[str, Any] | None, profile: dict[str, Any]) -> dict[str, str]:
-    return _narrative_speaker_notes(slide, next_slide, profile, _topic_words)
+    title = str(slide.get("title", ROLE_LABELS.get(slide.get("role"), "Evidence")))
+    next_title = str(next_slide.get("title")) if next_slide else "audience questions and evidence boundaries"
+    next_role = str(next_slide.get("role")) if next_slide else "questions"
+    topic = _topic_words(str(slide.get("claim", "")))
+    next_topic = _topic_words(str(next_slide.get("claim", ""))) if next_slide else "unresolved questions"
+    concern = str(profile.get("concerns", ["evidence boundaries"])[0])
+    source = (slide.get("evidence") or [{}])[0].get("source", "the cited source")
+    return {
+        "transition": (f"Close the {slide.get('role')} argument on “{title}” by naming the unresolved link from {topic} "
+                       f"to {next_topic}; then open “{next_title}” as the {next_role} step rather than as an unrelated page."),
+        "emphasis": (f"On “{title}”, distinguish what the source says about {topic} from inference, state the "
+                     f"{slide.get('evidence_strength', 'moderate')} basis, and point to {source} when addressing {concern}."),
+        "pause": (f"After the {slide.get('role')} comparison involving {topic}, pause before “{next_title}” so listeners can "
+                  f"check the stated numerical/design detail or its absence; do not fill the pause with an unsupported explanation."),
+        "delivery": (f"For {profile.get('kind')} listeners whose preparation is {profile.get('prior_knowledge')}, use the "
+                     f"{slide.get('seconds', 0)} seconds to explain {topic} through their concern about {concern}, then hand off "
+                     f"explicitly to “{next_title}”."),
+    }
 
 
 def _qa_prompt(category: str, title: str, topic: str) -> str:
@@ -746,23 +762,6 @@ def make_rule_plan(context: dict[str, Any], index: dict[str, Any]) -> dict[str, 
     for position, slide in enumerate(slides):
         next_slide = slides[position + 1] if position + 1 < len(slides) else None
         slide["notes"] = _speaker_notes(slide, next_slide, profile)
-    seen_notes: dict[str, set[str]] = {field: set() for field in ("transition", "emphasis", "delivery")}
-    for slide in slides:
-        item = (slide.get("evidence") or [{}])[0]
-        locator = (f"{item.get('source')} line {item.get('line')}" if item.get("line") is not None
-                   else f"{item.get('source')} page {item.get('page')}")
-        claim = canonical_text(slide.get("claim", ""))
-        for field in ("transition", "emphasis", "delivery"):
-            value = str(slide["notes"].get(field, ""))
-            key = comparable_text(value)
-            if key in seen_notes[field] and claim:
-                value = f"{value} This page's specific claim is: {claim} The direct citation is {locator}."
-                key = comparable_text(value)
-            if key in seen_notes[field]:
-                value = f"{value} Page {slide.get('id')} has role {slide.get('role')}."
-                key = comparable_text(value)
-            slide["notes"][field] = value
-            seen_notes[field].add(key)
     return plan
 
 
