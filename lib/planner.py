@@ -38,6 +38,11 @@ DESIGN_PATTERN = re.compile(
     r"same .*limit|identical|ablat|disabled|replicat|configuration|对照|基线|样本|随机|复现|实验设计", re.I)
 NUMBER_PATTERN = re.compile(r"(?<![A-Za-z_])[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?%?")
 LABEL_PATTERN = re.compile(r"\b(Figure|Fig\.?|Table)\s*(\d+(?:\.\d+)*)([A-Za-z]?)\b", re.I)
+NEGATED_REPLICATION_PATTERN = re.compile(
+    r"\b(?:not|never|no|without|failed(?:\s+to)?|unsuccessful|discordant|did not|does not|has not|have not|lacks?|lacked|missing)\s+"
+    r"(?:[A-Za-z,-]+\s+){0,6}replicat(?:ed|ions?)\b|"
+    r"\breplicat(?:ed|ions?)\b\s+(?:[A-Za-z,-]+\s+){0,4}(?:not|never|failed|failure|absent|unavailable|unsuccessful|discordant)\b|"
+    r"\bnon-replicat(?:ed|ions?)\b|未(?:能|经)?重复验证|没有重复验证|复现失败", re.I)
 HEDGE_PATTERN = re.compile(
     r"\bpreliminary\b|\blimited\b|\bmay\b|\bmight\b|\bsuggest(?:s|ed|ive)?\b|"
     r"\bpossible\b|\buncertain\b|\bonly (?:the|this|one|a|an)\b|\bone workload\b|\bsingle (?:study|experiment|site|dataset)\b|"
@@ -357,10 +362,14 @@ def _strength(text: str) -> tuple[str, str]:
         cue = hedge.group(0)
         return "weak", (f"The sourced wording contains the preliminary/limited/hedged cue {cue!r}; the claim is therefore "
                         "presented as weak and bounded rather than as a settled effect.")
+    negated_replication = NEGATED_REPLICATION_PATTERN.search(text)
     strong = STRONG_PATTERN.search(text)
-    if strong:
+    if strong and not negated_replication:
         return "strong", (f"The source explicitly reports converging or replicated evidence ({strong.group(0)!r}); "
                           "this upgrade requires that design cue and is never based on 'significant' alone.")
+    if negated_replication:
+        return "moderate", ("The direct passage negates or withholds replication; it cannot support a strong rating. "
+                            "The fallback therefore retains a conservative moderate rating.")
     return "moderate", ("No preliminary, limited, hedged, or replicated/converging-evidence cue was detected; a single sourced "
                         "passage remains moderate by default, and 'significant' alone never upgrades it to strong.")
 
