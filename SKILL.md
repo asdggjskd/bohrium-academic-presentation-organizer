@@ -19,7 +19,7 @@ description: Use when asked to organize, adapt, or edit an evidence-based academ
 
 ## Validation
 - Every evidence quote must occur verbatim after whitespace/Unicode normalization in the cited original; every scientific number in a claim/bullet must occur in its evidence.
-- Weak/speculative evidence must not use conclusive wording. Negated, failed, absent, or non-replication statements must not upgrade evidence strength to `strong`; affirmative replicated evidence can. Keep measured results, interpretation, and hypotheses distinct.
+- Weak/speculative evidence must not use conclusive wording. Keep measured results, interpretation, and hypotheses distinct.
 - When four or more main pages are allowed, include problem, method, result, and conclusion; add limitations at six or more. Shorter fixed decks use condensed roles without adding pages. Tradeoffs must make selection auditable.
 - Use only a registered `asset_id` whose explicit label or caption matches the page claim. If association is uncertain, use `visual.type=none` and record the limit; never select the largest page image.
 - Confirm PPTX, PDF, and PNG page counts agree; previews must be rendered from the final PPTX and be nonblank. The final PDF must retain every native title, claim, and bullet. Confirm notes are embedded and starting-deck visuals/notes are preserved.
